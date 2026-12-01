@@ -1,11 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 
-Description: >-
-  Shared CloudDev environment stack. Always creates an IAM role and instance
-  profile for AWS Systems Manager management, and optionally creates a VPC in
-  one of two topologies (public, or public-private with a single shared NAT
-  gateway) spread across a configurable number of Availability Zones.
-  Downstream CloudDev stacks import the exported outputs.
+Description: Shared CloudDev environment (IAM, SSM documents, optional VPC) for CloudDev server stacks.
 
 # ---------------------------------------------------------------------------
 # Metadata
