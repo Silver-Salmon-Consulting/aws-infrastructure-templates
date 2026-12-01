@@ -1,9 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 
-Description: >-
-  Remote development server. Provisions a single EC2 instance (Amazon Linux 2023)
-  with a security group that restricts SSH access to a single IP, and installs
-  Node.js / npm at the requested versions via nvm.
+Description: Remote development server on x86_64 (Amazon Linux 2023).
 
 # ---------------------------------------------------------------------------
 # Metadata

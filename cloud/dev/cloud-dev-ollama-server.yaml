@@ -1,11 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 
-Description: >-
-  Private Ollama LLM server. Provisions a single GPU EC2 instance (Amazon Linux
-  2023, Deep Learning Base AMI with NVIDIA drivers) running Ollama, with a
-  security group that allows the Ollama API (TCP 11434) only from a dedicated
-  client security group, which you attach to your dev servers. Ollama has no authentication, so the security group
-  is the access control.
+Description: Private Ollama LLM server on a GPU instance (Amazon Linux 2023).
 
 # ---------------------------------------------------------------------------
 # Metadata
