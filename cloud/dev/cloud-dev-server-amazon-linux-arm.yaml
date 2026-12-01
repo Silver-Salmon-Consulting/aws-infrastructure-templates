@@ -1,11 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 
-Description: >-
-  Remote development server on ARM/Graviton (Amazon Linux 2023, arm64).
-  Provisions a single EC2 instance with a security group that restricts SSH
-  access to a single CIDR, and installs Node.js / npm at the requested versions
-  via nvm (applied through the shared SSM Command Document). nvm auto-detects
-  the ARM architecture and installs arm64 Node binaries.
+Description: Remote development server on ARM/Graviton (Amazon Linux 2023, arm64).
 
 # ---------------------------------------------------------------------------
 # Metadata
