@@ -1066,7 +1066,11 @@ Resources:
   # CloudDev/SshConnections with an InstanceId dimension: established TCP
   # connections to local port 22, which includes SSH and VS Code Remote-SSH
   # tunnelled through Session Manager (they arrive at sshd from localhost).
-  # A plain Session Manager shell (no SSH) is not counted.
+  # A plain Session Manager shell (no SSH) is not counted. A boot-time unit
+  # also publishes a single count of 1 at every start, so each start opens a
+  # fresh idle window: without it, a server restarted soon after an idle stop
+  # finds its alarm still in ALARM, the alarm never changes state, and the
+  # server is never stopped again.
   AmazonLinuxSshMetricDocument:
     Type: AWS::SSM::Document
     Properties:
@@ -1078,7 +1082,8 @@ Resources:
         description: >-
           Install a systemd timer that publishes the number of established SSH
           connections (TCP port 22) to CloudWatch every minute as
-          CloudDev/SshConnections (dimension InstanceId).
+          CloudDev/SshConnections (dimension InstanceId), plus a count of 1 at
+          every boot to reset the idle auto-stop window.
         mainSteps:
           - action: aws:runShellScript
             name: installSshMetric
@@ -1091,13 +1096,20 @@ Resources:
                   # Publishes the number of established SSH connections to
                   # CloudWatch (CloudDev/SshConnections). Installed by the
                   # CloudDev environment's SSH metric document; run by
-                  # clouddev-ssh-metric.timer.
+                  # clouddev-ssh-metric.timer. With --boot (run once per start by
+                  # clouddev-ssh-metric-boot.service) it publishes 1 instead of
+                  # the real count, so the idle alarm returns to OK and a new
+                  # idle window starts after every boot.
                   set -euo pipefail
                   TOKEN=$(curl -sS -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds:60" http://169.254.169.254/latest/api/token)
                   imds() { curl -sS -H "X-aws-ec2-metadata-token:$TOKEN" "http://169.254.169.254/latest/meta-data/$1"; }
                   INSTANCE_ID=$(imds instance-id)
                   REGION=$(imds placement/region)
-                  COUNT=$(ss -Htn state established '( sport = :22 )' | wc -l)
+                  if [ "$*" = "--boot" ]; then
+                    COUNT=1
+                  else
+                    COUNT=$(ss -Htn state established '( sport = :22 )' | wc -l)
+                  fi
                   /usr/bin/aws cloudwatch put-metric-data --region "$REGION" \
                     --namespace CloudDev --metric-name SshConnections \
                     --dimensions "InstanceId=$INSTANCE_ID" \
@@ -1129,8 +1141,28 @@ Resources:
                   WantedBy=timers.target
                   UNIT_EOF
 
+                  cat > /etc/systemd/system/clouddev-ssh-metric-boot.service <<'UNIT_EOF'
+                  [Unit]
+                  Description=Publish one SSH connection at boot to restart the idle auto-stop window
+                  After=network-online.target
+                  Wants=network-online.target
+
+                  [Service]
+                  Type=oneshot
+                  ExecStart=/usr/local/sbin/clouddev-ssh-metric --boot
+                  Restart=on-failure
+                  RestartSec=15s
+
+                  [Install]
+                  WantedBy=multi-user.target
+                  UNIT_EOF
+
                   systemctl daemon-reload
                   systemctl enable --now clouddev-ssh-metric.timer
+                  # --now also publishes 1 at install time. That restarts the idle
+                  # window of a running server (at worst delaying its stop by one
+                  # window) and frees an alarm stuck in ALARM.
+                  systemctl enable --now clouddev-ssh-metric-boot.service
                   # Publish once now so a failure shows in this command's output.
                   /usr/local/sbin/clouddev-ssh-metric
 

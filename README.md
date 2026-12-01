@@ -888,9 +888,15 @@ environment's instance role may publish only to the `CloudDev` namespace.
 The alarm (Maximum over 5 minutes, below 1) has no action of its own: an
 EventBridge rule sends its `ALARM` state change to a small Lambda
 (`IdleStopFunction`, allowed to stop only that one instance), which stops it.
-The instance stops (EBS persists; restart it later). Missing data never stops
-the server, so update the **environment stack first**: without its SSH metric
-association no metric is published and the server is never stopped. Work left
+The instance stops (EBS persists; restart it later). While the instance is
+running, a missing connection count counts as zero, so the server still stops
+if the metric stops arriving; whether it is running comes from the free
+`AWS/EC2 CPUUtilization` metric, and while it is stopped the alarm sees no data
+and stays out of `ALARM`. The publisher also sends a count of 1 at every boot,
+so each start begins a new window: otherwise a server restarted soon after an
+idle stop would find its alarm still in `ALARM`, and with no state change it
+would never be stopped again. Update the **environment stack first** so the SSH
+metric association (and its boot publish) is installed. Work left
 running after you disconnect (a long build, say) is stopped with the server
 once the window passes; stay connected, raise `IdleStopPeriods`, or set
 `EnableIdleShutdown=false` for that.

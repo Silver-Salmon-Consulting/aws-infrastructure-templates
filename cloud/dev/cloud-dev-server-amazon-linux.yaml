@@ -871,7 +871,9 @@ Resources:
   # AWS/EC2 CPUUtilization metric, which exists only while the instance runs;
   # when it is stopped the expression has no data, and TreatMissingData
   # notBreaching keeps the alarm out of ALARM so it can fire again after the
-  # next start. Created only when EnableIdleShutdown=true.
+  # next start. The publisher also sends a count of 1 at every boot, so a
+  # restart soon after an idle stop still returns the alarm to OK and starts a
+  # new window. Created only when EnableIdleShutdown=true.
   IdleShutdownAlarm:
     Type: AWS::CloudWatch::Alarm
     Condition: IdleShutdownEnabled
