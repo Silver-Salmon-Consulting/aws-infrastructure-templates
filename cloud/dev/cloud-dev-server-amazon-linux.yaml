@@ -865,9 +865,13 @@ Resources:
   # association, selected by the CloudDevSshMetricConfig tag above. SSH and
   # VS Code Remote-SSH through Session Manager both count; a plain Session
   # Manager shell does not. The stop is done by an EventBridge rule and
-  # Lambda (IdleStop* below). TreatMissingData is notBreaching, so a gap in
-  # the metric (the server stopped, or not publishing yet) never triggers a
-  # stop. Created only when EnableIdleShutdown=true.
+  # Lambda (IdleStop* below). While the instance is running, a missing
+  # connection count is treated as zero (FILL), so a broken or never-started
+  # publisher still lets the server stop. "Running" is taken from the free
+  # AWS/EC2 CPUUtilization metric, which exists only while the instance runs;
+  # when it is stopped the expression has no data, and TreatMissingData
+  # notBreaching keeps the alarm out of ALARM so it can fire again after the
+  # next start. Created only when EnableIdleShutdown=true.
   IdleShutdownAlarm:
     Type: AWS::CloudWatch::Alarm
     Condition: IdleShutdownEnabled
@@ -876,13 +880,33 @@ Resources:
       AlarmDescription: !Sub >-
         Stops ${AWS::StackName} when no SSH connection has been open for
         ${IdleStopPeriods} consecutive 5-minute periods.
-      Namespace: CloudDev
-      MetricName: SshConnections
-      Dimensions:
-        - Name: InstanceId
-          Value: !Ref DevServerInstance
-      Statistic: Maximum
-      Period: 300
+      Metrics:
+        - Id: ssh
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: CloudDev
+              MetricName: SshConnections
+              Dimensions:
+                - Name: InstanceId
+                  Value: !Ref DevServerInstance
+            Period: 300
+            Stat: Maximum
+        - Id: running
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/EC2
+              MetricName: CPUUtilization
+              Dimensions:
+                - Name: InstanceId
+                  Value: !Ref DevServerInstance
+            Period: 300
+            Stat: SampleCount
+        - Id: connections
+          Label: SSH connections while running
+          Expression: IF(running > 0, FILL(ssh, 0))
+          ReturnData: true
       EvaluationPeriods: !Ref IdleStopPeriods
       Threshold: 1
       ComparisonOperator: LessThanThreshold
