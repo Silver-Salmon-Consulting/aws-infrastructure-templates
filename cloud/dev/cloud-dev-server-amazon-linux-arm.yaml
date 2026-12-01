@@ -42,8 +42,6 @@ Metadata:
           default: Idle auto-stop safeguard
         Parameters:
           - EnableIdleShutdown
-          - IdleCpuThresholdPercent
-          - IdleNetworkThresholdMB
           - IdleStopPeriods
       - Label:
           default: Software (installed via shared SSM documents)
@@ -88,12 +86,8 @@ Metadata:
         default: Restore workspace from snapshot (optional)
       EnableIdleShutdown:
         default: Enable idle auto-stop
-      IdleCpuThresholdPercent:
-        default: Idle CPU threshold (%)
-      IdleNetworkThresholdMB:
-        default: Idle network threshold (MB per 5 min)
       IdleStopPeriods:
-        default: Idle 5-min periods before stop
+        default: 5-min periods with no SSH connection before stop
       PowerShellVersion:
         default: PowerShell version
       EnablePlaywright:
@@ -262,46 +256,23 @@ Parameters:
     Type: String
     Description: >-
       Create a CloudWatch alarm that STOPS (not terminates) the instance when
-      CPU and network traffic both stay below the idle thresholds for the
-      configured window. A cost
-      safeguard for a forgotten-running dev box.
+      no SSH connection (including VS Code Remote-SSH through Session Manager)
+      has been open for the configured window. A cost safeguard for a
+      forgotten-running dev box. Needs the environment stack's SSH metric
+      association, which publishes the connection count.
     Default: "true"
     AllowedValues:
       - "true"
       - "false"
 
 
-  IdleCpuThresholdPercent:
-    Type: Number
-    Description: >-
-      Average CPUUtilization (percent) below which the instance is considered
-      idle. Only used when EnableIdleShutdown is true.
-    Default: 5
-    MinValue: 1
-    MaxValue: 100
-
-
-  IdleNetworkThresholdMB:
-    Type: Number
-    Description: >-
-      Combined NetworkIn + NetworkOut (megabytes per 5-minute period) below
-      which the instance is considered idle. Both this AND the CPU threshold
-      must be met for a period to count as idle, so background CPU noise
-      alone no longer keeps a quiet box running (and a busy download does not
-      get it stopped). Only used when EnableIdleShutdown is true.
-    Default: 5
-    MinValue: 0.1
-    MaxValue: 10000
-
-
   IdleStopPeriods:
     Type: Number
     Description: >-
-      Number of consecutive 5-minute periods CPU must stay below the idle
-      threshold before the instance is stopped. EC2 basic monitoring publishes
-      CPUUtilization every 5 minutes, so the alarm uses a 300-second period and
-      this is the number of those periods (e.g. 12 = 60 minutes). Only used
-      when EnableIdleShutdown is true.
+      Number of consecutive 5-minute periods with no open SSH connection
+      before the instance is stopped (e.g. 12 = 60 minutes). The connection
+      count is published every minute; a period counts as idle only if every
+      sample in it was zero. Only used when EnableIdleShutdown is true.
     Default: 12
     MinValue: 1
     MaxValue: 288
@@ -546,6 +517,10 @@ Resources:
         # jq, zip and unzip. Every dev server gets them, like Node.
         - Key: CloudDevBaseToolsConfig
           Value: enabled
+        # Publishes the open SSH connection count (CloudDev/SshConnections)
+        # every minute, which the idle auto-stop alarm watches.
+        - Key: CloudDevSshMetricConfig
+          Value: enabled
         # Versioned tools: the tag value picks one per-major-version
         # association (v0, v1, ...); "none" matches none of them.
         - Key: CloudDevK6Config
@@ -743,74 +718,39 @@ Resources:
       ResourceSignal:
         Timeout: PT15M
 
-  # Cost safeguard: stop (not terminate) the instance when a 5-minute period
-  # is "idle" (average CPU below IdleCpuThresholdPercent AND NetworkIn +
-  # NetworkOut below IdleNetworkThresholdMB) for IdleStopPeriods consecutive
-  # periods. CPU alone was too easily held above the threshold by background
-  # agents, so the box never stopped. Metric math emits 1 for an idle period;
-  # the alarm fires when that stays >= 1. CloudWatch does not allow the
-  # built-in EC2 'stop' alarm action on metric-math alarms, so the stop is done
-  # by an EventBridge rule and Lambda (IdleStop* below).
-  # Period is 300s to match EC2 basic monitoring. TreatMissingData is
-  # notBreaching so a gap in metrics never triggers a stop. Created only when
-  # EnableIdleShutdown=true.
+  # Cost safeguard: stop (not terminate) the instance when no SSH connection
+  # has been open for IdleStopPeriods consecutive 5-minute periods. The
+  # connection count (CloudDev/SshConnections, established TCP connections to
+  # port 22) is published every minute by the environment stack's SSH metric
+  # association, selected by the CloudDevSshMetricConfig tag above. SSH and
+  # VS Code Remote-SSH through Session Manager both count; a plain Session
+  # Manager shell does not. The stop is done by an EventBridge rule and
+  # Lambda (IdleStop* below). TreatMissingData is notBreaching, so a gap in
+  # the metric (the server stopped, or not publishing yet) never triggers a
+  # stop. Created only when EnableIdleShutdown=true.
   IdleShutdownAlarm:
     Type: AWS::CloudWatch::Alarm
     Condition: IdleShutdownEnabled
     Properties:
       AlarmName: !Sub "${AWS::StackName}-idle-shutdown"
       AlarmDescription: !Sub >-
-        Stops ${AWS::StackName} when CPU is below ${IdleCpuThresholdPercent}%
-        and network traffic is below ${IdleNetworkThresholdMB} MB per period
-        for ${IdleStopPeriods} consecutive 5-minute periods.
-      Metrics:
-        - Id: idle
-          Expression: !Sub "IF(cpu < ${IdleCpuThresholdPercent} AND (netin + netout) / 1048576 < ${IdleNetworkThresholdMB}, 1, 0)"
-          Label: Idle (1 = idle)
-          ReturnData: true
-        - Id: cpu
-          ReturnData: false
-          MetricStat:
-            Metric:
-              Namespace: AWS/EC2
-              MetricName: CPUUtilization
-              Dimensions:
-                - Name: InstanceId
-                  Value: !Ref DevServerInstance
-            Period: 300
-            Stat: Average
-        - Id: netin
-          ReturnData: false
-          MetricStat:
-            Metric:
-              Namespace: AWS/EC2
-              MetricName: NetworkIn
-              Dimensions:
-                - Name: InstanceId
-                  Value: !Ref DevServerInstance
-            Period: 300
-            Stat: Sum
-        - Id: netout
-          ReturnData: false
-          MetricStat:
-            Metric:
-              Namespace: AWS/EC2
-              MetricName: NetworkOut
-              Dimensions:
-                - Name: InstanceId
-                  Value: !Ref DevServerInstance
-            Period: 300
-            Stat: Sum
+        Stops ${AWS::StackName} when no SSH connection has been open for
+        ${IdleStopPeriods} consecutive 5-minute periods.
+      Namespace: CloudDev
+      MetricName: SshConnections
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref DevServerInstance
+      Statistic: Maximum
+      Period: 300
       EvaluationPeriods: !Ref IdleStopPeriods
       Threshold: 1
-      ComparisonOperator: GreaterThanOrEqualToThreshold
+      ComparisonOperator: LessThanThreshold
       TreatMissingData: notBreaching
 
-  # CloudWatch does not allow EC2 actions (arn:aws:automate:...:ec2:stop) on
-  # metric-math alarms, so the alarm above has no action. Instead EventBridge
-  # sends its ALARM state change to this small Lambda, which stops (not
-  # terminates) only this stack's instance. Created only when
-  # EnableIdleShutdown=true.
+  # The alarm above has no action: EventBridge sends its ALARM state change
+  # to this small Lambda, which stops (not terminates) only this stack's
+  # instance. Created only when EnableIdleShutdown=true.
   IdleStopRole:
     Type: AWS::IAM::Role
     Condition: IdleShutdownEnabled

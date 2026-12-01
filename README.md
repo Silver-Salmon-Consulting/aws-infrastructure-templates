@@ -683,7 +683,8 @@ aws cloudformation deploy   --template-file cloud/dev/cloud-dev-permission-set.y
 on a GPU instance (default `g6.xlarge`, 24 GB VRAM; Deep Learning Base AMI on
 Amazon Linux 2023) so dev servers can use an open-source model from the shell
 or an editor. It reuses the environment stack's instance profile (Session
-Manager, no SSH) and the same idle auto-stop alarm as the dev servers.
+Manager, no SSH) and an idle auto-stop alarm based on CPU and network
+traffic (the dev servers use open SSH connections instead).
 
 Ollama has no authentication, so access is controlled by security groups. The
 stack creates an empty **Ollama client security group** and allows TCP 11434
@@ -850,27 +851,36 @@ like.
 
 ## Idle auto-stop safeguard
 
-Each server creates a CloudWatch alarm that **stops** (not terminates) the
-instance when it is idle, as a cost guard against a forgotten-running box:
+Each dev server creates a CloudWatch alarm that **stops** (not terminates) the
+instance when nobody is connected over SSH, as a cost guard against a
+forgotten-running box:
 
 - `EnableIdleShutdown` (default `true`)
-- `IdleCpuThresholdPercent` (default `5`) — CPU % below which it is "idle"
-- `IdleNetworkThresholdMB` (default `5`) — combined NetworkIn + NetworkOut
-  (MB per 5 minutes) below which it is "idle"
-- `IdleStopPeriods` (default `12`) — consecutive 5-minute periods that are idle
-  (CPU **and** network both below their thresholds) before stopping
-  (12 × 5 min = 60 minutes)
+- `IdleStopPeriods` (default `12`) — consecutive 5-minute periods with no open
+  SSH connection before stopping (12 × 5 min = 60 minutes)
 
-The alarm is a metric-math alarm over `CPUUtilization`, `NetworkIn` and
-`NetworkOut`, using a 300-second period to match EC2 basic monitoring's
-5-minute resolution. Requiring both signals keeps background CPU noise from
-holding a quiet box up, and keeps a busy download from being stopped.
-CloudWatch does not allow the built-in EC2 stop action on metric-math alarms, so
-the alarm has no action: an EventBridge rule sends its `ALARM` state change to a
-small Lambda (`IdleStopFunction`, allowed to stop only that one instance), which
-stops it. The instance stops (EBS persists; restart it later).
-A truly idle box you are connected to will still stop after the window — raise
-`IdleStopPeriods` or set `EnableIdleShutdown=false` if that is a problem.
+Every minute, a systemd timer on the server publishes the number of
+established TCP connections to port 22 as the custom metric
+`CloudDev/SshConnections` (dimension `InstanceId`). SSH and VS Code
+Remote-SSH both count, including when tunnelled through Session Manager (they
+reach sshd from localhost). A plain `aws ssm start-session` shell does **not**
+count, so a server you only use that way stops after the window. The timer is
+installed by the environment stack's SSH metric association, which targets the
+`CloudDevSshMetricConfig=enabled` tag the server templates set; the
+environment's instance role may publish only to the `CloudDev` namespace.
+
+The alarm (Maximum over 5 minutes, below 1) has no action of its own: an
+EventBridge rule sends its `ALARM` state change to a small Lambda
+(`IdleStopFunction`, allowed to stop only that one instance), which stops it.
+The instance stops (EBS persists; restart it later). Missing data never stops
+the server, so update the **environment stack first**: without its SSH metric
+association no metric is published and the server is never stopped. Work left
+running after you disconnect (a long build, say) is stopped with the server
+once the window passes; stay connected, raise `IdleStopPeriods`, or set
+`EnableIdleShutdown=false` for that.
+
+The Ollama server is not a workstation and keeps its CPU and network based
+alarm (`IdleCpuThresholdPercent`, plus a fixed 5 MB network limit).
 
 ## DNS for dev servers (optional)
 

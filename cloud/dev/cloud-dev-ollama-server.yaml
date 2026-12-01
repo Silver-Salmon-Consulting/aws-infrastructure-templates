@@ -395,8 +395,8 @@ Resources:
   # consecutive 5-minute periods with low CPU and under ~5 MB of combined
   # network traffic. Idle SSM/CloudWatch chatter is well under that; a prompt
   # and its response are small, but model downloads and active sessions are
-  # not, and CPU rises while a model loads. Same metric-math pattern as the
-  # dev server templates; the stop is done by an EventBridge rule and Lambda
+  # not, and CPU rises while a model loads. The stop is done by an
+  # EventBridge rule and Lambda
   # (IdleStop* below) because metric-math alarms cannot use the EC2 stop action.
   IdleShutdownAlarm:
     Type: AWS::CloudWatch::Alarm
