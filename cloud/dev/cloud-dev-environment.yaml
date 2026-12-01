@@ -640,6 +640,20 @@ Resources:
                 Resource:
                   - !GetAtt BootstrapLogGroup.Arn
                   - !Sub "${BootstrapLogGroup.Arn}:*"
+        # Lets the SSH connection metric (AmazonLinuxSshMetricDocument)
+        # publish to the CloudDev namespace, which the dev servers' idle
+        # auto-stop alarms watch. PutMetricData has no resource-level
+        # permissions, so it is scoped by namespace instead.
+        - PolicyName: PublishSshConnectionMetric
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: CloudDev
       Tags:
         - Key: Name
           Value: !Sub "${AWS::StackName}-ssm-role"
@@ -1049,6 +1063,81 @@ Resources:
                 - set -euxo pipefail
                 - dnf install -y jq zip unzip
                 - jq --version
+
+  # Managed SSM Command Document that publishes the number of open SSH
+  # connections every minute, for the dev servers' idle auto-stop alarm. It
+  # installs a script and a systemd timer, so it only needs to run once per
+  # instance; the timer survives stop/start. The metric is
+  # CloudDev/SshConnections with an InstanceId dimension: established TCP
+  # connections to local port 22, which includes SSH and VS Code Remote-SSH
+  # tunnelled through Session Manager (they arrive at sshd from localhost).
+  # A plain Session Manager shell (no SSH) is not counted.
+  AmazonLinuxSshMetricDocument:
+    Type: AWS::SSM::Document
+    Properties:
+      DocumentType: Command
+      DocumentFormat: YAML
+      # No SSM parameters and NO ${...} CloudFormation variables.
+      Content:
+        schemaVersion: "2.2"
+        description: >-
+          Install a systemd timer that publishes the number of established SSH
+          connections (TCP port 22) to CloudWatch every minute as
+          CloudDev/SshConnections (dimension InstanceId).
+        mainSteps:
+          - action: aws:runShellScript
+            name: installSshMetric
+            inputs:
+              runCommand:
+                - |
+                  set -euxo pipefail
+                  cat > /usr/local/sbin/clouddev-ssh-metric <<'SCRIPT_EOF'
+                  #!/bin/bash
+                  # Publishes the number of established SSH connections to
+                  # CloudWatch (CloudDev/SshConnections). Installed by the
+                  # CloudDev environment's SSH metric document; run by
+                  # clouddev-ssh-metric.timer.
+                  set -euo pipefail
+                  TOKEN=$(curl -sS -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds:60" http://169.254.169.254/latest/api/token)
+                  imds() { curl -sS -H "X-aws-ec2-metadata-token:$TOKEN" "http://169.254.169.254/latest/meta-data/$1"; }
+                  INSTANCE_ID=$(imds instance-id)
+                  REGION=$(imds placement/region)
+                  COUNT=$(ss -Htn state established '( sport = :22 )' | wc -l)
+                  /usr/bin/aws cloudwatch put-metric-data --region "$REGION" \
+                    --namespace CloudDev --metric-name SshConnections \
+                    --dimensions "InstanceId=$INSTANCE_ID" \
+                    --value "$COUNT" --unit Count
+                  SCRIPT_EOF
+                  chmod 755 /usr/local/sbin/clouddev-ssh-metric
+
+                  cat > /etc/systemd/system/clouddev-ssh-metric.service <<'UNIT_EOF'
+                  [Unit]
+                  Description=Publish the open SSH connection count to CloudWatch
+                  After=network-online.target
+                  Wants=network-online.target
+
+                  [Service]
+                  Type=oneshot
+                  ExecStart=/usr/local/sbin/clouddev-ssh-metric
+                  UNIT_EOF
+
+                  cat > /etc/systemd/system/clouddev-ssh-metric.timer <<'UNIT_EOF'
+                  [Unit]
+                  Description=Publish the open SSH connection count every minute
+
+                  [Timer]
+                  OnBootSec=1min
+                  OnUnitActiveSec=1min
+                  AccuracySec=5s
+
+                  [Install]
+                  WantedBy=timers.target
+                  UNIT_EOF
+
+                  systemctl daemon-reload
+                  systemctl enable --now clouddev-ssh-metric.timer
+                  # Publish once now so a failure shows in this command's output.
+                  /usr/local/sbin/clouddev-ssh-metric
 
   # Versioned tool documents: ONE DOCUMENT PER TOOL PER MAJOR VERSION. The
   # major version is fixed by the document (and its name); the document's
@@ -1987,6 +2076,19 @@ Resources:
           Values:
             - enabled
 
+  # Tag-targeted association that installs the SSH connection metric. Dev
+  # server templates tag CloudDevSshMetricConfig=enabled; their idle
+  # auto-stop alarms stop the server when the metric stays at zero.
+  SshMetricConfigAssociation:
+    Type: AWS::SSM::Association
+    Properties:
+      AssociationName: !Sub "${AWS::StackName}-ssh-metric"
+      Name: !Ref AmazonLinuxSshMetricDocument
+      Targets:
+        - Key: "tag:CloudDevSshMetricConfig"
+          Values:
+            - enabled
+
   # Weekly OS patching for every dev server in this environment (matched by
   # the CloudDevEnvironment tag each server template sets to this stack's
   # name). Uses the AL2023 default patch baseline via AWS-RunPatchBaseline.
@@ -2506,6 +2608,14 @@ Outputs:
     Value: !Ref AmazonLinuxBaseToolsDocument
     Export:
       Name: !Sub "${AWS::StackName}-AmazonLinuxBaseToolsDocumentName"
+
+  AmazonLinuxSshMetricDocumentName:
+    Description: >-
+      Name of the shared SSM Command Document that publishes the open SSH
+      connection count (CloudDev/SshConnections) used by idle auto-stop.
+    Value: !Ref AmazonLinuxSshMetricDocument
+    Export:
+      Name: !Sub "${AWS::StackName}-AmazonLinuxSshMetricDocumentName"
 
   AmazonLinuxK6V0DocumentName:
     Description: >-
