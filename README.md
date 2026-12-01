@@ -821,8 +821,24 @@ What happens to the workspace when you change the stack:
 | `ServerEnabled=false` and leave it (park a project) | Deleted | Kept; you pay only for the disk |
 | Larger `WorkspaceVolumeSize` | Unchanged | Grown in place |
 | Smaller `WorkspaceVolumeSize` | Unchanged | Kept; EBS cannot shrink, so the update fails and rolls back |
+| `RootVolumeThroughput` | Root volume changed online, no downtime | Unchanged |
+| `WorkspaceThroughput` above 125 MiB/s | Unchanged | Changed online, no downtime (one change per volume every 6 hours) |
 | `SubnetId` in another zone, or `WorkspaceSnapshotId` | — | Replaced in the new zone / from the snapshot; the old one is snapshotted. Change these only while `ServerEnabled=false` |
 | Delete the stack | Deleted | Final snapshot, then deleted |
+
+**Disk throughput.** gp3 volumes include 125 MiB/s. `RootVolumeThroughput`
+and `WorkspaceThroughput` (125–750 MiB/s each) raise the root and workspace
+volumes'; each MiB/s above 125 costs about $0.04/month (250 MiB/s ≈ $5/month
+per volume). Both change online with no downtime, and EBS allows one change
+per volume every 6 hours. The root value is applied by a small Lambda (a
+custom resource), because CloudFormation cannot set throughput on an
+instance's own disk; it is re-applied when the server is rebuilt. Setting
+`WorkspaceThroughput` back to 125 removes the property, which CloudFormation
+may not apply to the volume, so lower it with
+`aws ec2 modify-volume --volume-id <WorkspaceVolumeId> --throughput 125`.
+Small instance types cap EBS bandwidth for both volumes together (about
+43 MB/s sustained on `t3a.medium` / `t4g.medium`), so check the instance's
+`EBSByteBalance%` metric before paying for more.
 
 To restore a workspace (into a new stack, or another Availability Zone), pass
 the snapshot as `WorkspaceSnapshotId`. For regular backups, set the environment

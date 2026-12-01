@@ -26,12 +26,14 @@ Metadata:
           - KeyPairName
           - InstanceType
           - VolumeSize
+          - RootVolumeThroughput
           - LatestAmiId
       - Label:
           default: Workspace disk (code and caches; survives server rebuilds)
         Parameters:
           - ServerEnabled
           - WorkspaceVolumeSize
+          - WorkspaceThroughput
           - WorkspaceSnapshotId
       - Label:
           default: Idle auto-stop safeguard
@@ -71,12 +73,16 @@ Metadata:
         default: Instance type
       VolumeSize:
         default: Root volume size (GiB)
+      RootVolumeThroughput:
+        default: Root volume throughput (MiB/s)
       LatestAmiId:
         default: AMI (SSM parameter)
       ServerEnabled:
         default: Server enabled
       WorkspaceVolumeSize:
         default: Workspace volume size (GiB)
+      WorkspaceThroughput:
+        default: Workspace volume throughput (MiB/s)
       WorkspaceSnapshotId:
         default: Restore workspace from snapshot (optional)
       EnableIdleShutdown:
@@ -196,6 +202,20 @@ Parameters:
     MaxValue: 1000
 
 
+  # Applied by RootVolumeThroughputSetting (a custom resource), because
+  # AWS::EC2::Instance block device mappings cannot set gp3 throughput.
+  RootVolumeThroughput:
+    Type: Number
+    Description: >-
+      Root volume gp3 throughput in MiB/s (125 is included; more is billed at
+      about $0.04 per MiB/s-month). Changed online, with no downtime, and
+      re-applied when the server is rebuilt. EBS allows one change per volume
+      every 6 hours.
+    Default: 125
+    MinValue: 125
+    MaxValue: 750
+
+
   LatestAmiId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Description: >-
@@ -229,6 +249,23 @@ Parameters:
     Default: 20
     MinValue: 1
     MaxValue: 1000
+
+
+  # gp3 includes 3,000 IOPS and 125 MiB/s; throughput above 125 is billed per
+  # MiB/s-month. 750 is the most gp3 allows with the included IOPS (0.25 MiB/s
+  # per IOPS). At 125 the property is left off, so existing stacks see no
+  # change. The instance's own EBS bandwidth (shared with the root volume) can
+  # cap the gain on small instance types. The root volume's throughput is
+  # RootVolumeThroughput.
+  WorkspaceThroughput:
+    Type: Number
+    Description: >-
+      Workspace volume gp3 throughput in MiB/s (125 is included; more is
+      billed). Changed online, with no downtime; EBS allows one change per
+      volume every 6 hours.
+    Default: 125
+    MinValue: 125
+    MaxValue: 750
 
 
   WorkspaceSnapshotId:
@@ -385,6 +422,7 @@ Conditions:
   AttachOllamaClientSg: !Not [!Equals [!Ref OllamaClientSecurityGroupId, ""]]
   CreateServer: !Equals [!Ref ServerEnabled, "true"]
   HasWorkspaceSnapshot: !Not [!Equals [!Ref WorkspaceSnapshotId, ""]]
+  HasWorkspaceThroughput: !Not [!Equals [!Ref WorkspaceThroughput, "125"]]
   IdleShutdownEnabled: !And
     - !Equals [!Ref EnableIdleShutdown, "true"]
     - !Condition CreateServer
@@ -444,6 +482,7 @@ Resources:
       Size: !Ref WorkspaceVolumeSize
       SnapshotId: !If [HasWorkspaceSnapshot, !Ref WorkspaceSnapshotId, !Ref AWS::NoValue]
       VolumeType: gp3
+      Throughput: !If [HasWorkspaceThroughput, !Ref WorkspaceThroughput, !Ref AWS::NoValue]
       Encrypted: true
       Tags:
         - Key: Name
@@ -708,6 +747,116 @@ Resources:
     CreationPolicy:
       ResourceSignal:
         Timeout: PT15M
+
+  # Sets the root volume's gp3 throughput to RootVolumeThroughput.
+  # AWS::EC2::Instance cannot set throughput in its block device mappings, so
+  # this custom resource finds the instance's root volume and calls
+  # ModifyVolume (online, no downtime). It runs again whenever the value or
+  # the instance changes, so a rebuilt server gets the same throughput; the
+  # physical ID is the volume ID, so a new root volume is a new resource and
+  # the old one needs no cleanup. If this succeeds but a later resource fails
+  # within 6 hours, the rollback hits EBS's one-change-per-6-hours limit;
+  # continue the rollback skipping RootVolumeThroughputSetting.
+  RootVolumeThroughputRole:
+    Type: AWS::IAM::Role
+    Condition: CreateServer
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+      Policies:
+        - PolicyName: ModifyRootVolume
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # The root volume's ID is only known after launch and it has no
+              # tags to match on, so ModifyVolume cannot be narrowed further.
+              - Effect: Allow
+                Action: ec2:ModifyVolume
+                Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*"
+              # Read-only; these do not support resource-level permissions.
+              - Effect: Allow
+                Action:
+                  - ec2:DescribeInstances
+                  - ec2:DescribeVolumes
+                  - ec2:DescribeVolumesModifications
+                Resource: "*"
+
+  RootVolumeThroughputFunction:
+    Type: AWS::Lambda::Function
+    Condition: CreateServer
+    Properties:
+      Description: Custom resource that sets this dev server's root volume throughput.
+      Runtime: python3.13
+      Handler: index.handler
+      Timeout: 60
+      Role: !GetAtt RootVolumeThroughputRole.Arn
+      Code:
+        ZipFile: |
+          import logging
+
+          import boto3
+          import cfnresponse
+
+          log = logging.getLogger()
+          log.setLevel(logging.INFO)
+          ec2 = boto3.client("ec2")
+
+
+          def root_volume_id(instance_id):
+              instance = ec2.describe_instances(InstanceIds=[instance_id])["Reservations"][0]["Instances"][0]
+              root = instance["RootDeviceName"]
+              for mapping in instance["BlockDeviceMappings"]:
+                  if mapping["DeviceName"] == root:
+                      return mapping["Ebs"]["VolumeId"]
+              raise RuntimeError("no root volume found on " + instance_id)
+
+
+          def target_throughput(volume_id):
+              # An in-progress modification's target counts as the current value.
+              mods = ec2.describe_volumes_modifications(
+                  Filters=[{"Name": "volume-id", "Values": [volume_id]}]
+              )["VolumesModifications"]
+              for mod in mods:
+                  if mod.get("ModificationState") in ("modifying", "optimizing"):
+                      return mod.get("TargetThroughput")
+              return ec2.describe_volumes(VolumeIds=[volume_id])["Volumes"][0].get("Throughput")
+
+
+          def handler(event, context):
+              physical_id = event.get("PhysicalResourceId", "root-volume-throughput")
+              try:
+                  # Nothing to undo: the root volume is deleted with its instance.
+                  if event["RequestType"] == "Delete":
+                      cfnresponse.send(event, context, cfnresponse.SUCCESS, {}, physical_id)
+                      return
+                  props = event["ResourceProperties"]
+                  throughput = int(props["Throughput"])
+                  volume_id = root_volume_id(props["InstanceId"])
+                  current = target_throughput(volume_id)
+                  if current == throughput:
+                      log.info("%s already at %s MiB/s", volume_id, throughput)
+                  else:
+                      log.info("%s: %s -> %s MiB/s", volume_id, current, throughput)
+                      ec2.modify_volume(VolumeId=volume_id, Throughput=throughput)
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {"VolumeId": volume_id}, volume_id)
+              except Exception as exc:
+                  log.exception("setting root volume throughput failed")
+                  cfnresponse.send(event, context, cfnresponse.FAILED, {}, physical_id, reason=str(exc))
+
+  RootVolumeThroughputSetting:
+    Type: Custom::RootVolumeThroughput
+    Condition: CreateServer
+    Properties:
+      ServiceToken: !GetAtt RootVolumeThroughputFunction.Arn
+      InstanceId: !Ref DevServerInstance
+      Throughput: !Ref RootVolumeThroughput
 
   # Cost safeguard: stop (not terminate) the instance when no SSH connection
   # has been open for IdleStopPeriods consecutive 5-minute periods. The
