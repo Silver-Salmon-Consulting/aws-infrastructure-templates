@@ -154,12 +154,12 @@ Parameters:
     Description: >-
       Fleet-wide exact npm version. Baked into the Node config SSM document as
       its NpmVersion parameter default and installed over the npm bundled with
-      Node. 12.2.1 is the latest release (as of October 2026); it supports
+      Node. 12.2.3 is the latest release (as of December 2026); it supports
       Node 22.22.2+, 24.15.0+ and 26+, so it works with every
       DefaultNodeVersion choice.
-    Default: "12.2.1"
+    Default: "12.2.3"
     AllowedPattern: ^\d+\.\d+\.\d+$
-    ConstraintDescription: Must be an exact version, e.g. 12.2.1.
+    ConstraintDescription: Must be an exact version, e.g. 12.2.3.
 
   # Exact, pinned versions for the versioned tool documents, so every dev
   # server gets the same release and rebuilds are reproducible. Nothing floats
@@ -170,48 +170,48 @@ Parameters:
     Type: String
     Description: >-
       Exact PowerShell 7.4.x release installed by the PowerShell 7.4 document.
-      7.4.21 is the latest 7.4 release (as of October 2026).
-    Default: "7.4.21"
+      7.4.22 is the latest 7.4 release (as of December 2026).
+    Default: "7.4.22"
     AllowedPattern: ^7\.4\.\d+$
-    ConstraintDescription: Must be a 7.4.x version, e.g. 7.4.21.
+    ConstraintDescription: Must be a 7.4.x version, e.g. 7.4.22.
 
   PowerShell76Version:
     Type: String
     Description: >-
       Exact PowerShell 7.6.x release installed by the PowerShell 7.6 document.
-      7.6.8 is the latest 7.6 release, the current LTS line (as of October
+      7.6.10 is the latest 7.6 release, the current LTS line (as of December
       2026).
-    Default: "7.6.8"
+    Default: "7.6.10"
     AllowedPattern: ^7\.6\.\d+$
-    ConstraintDescription: Must be a 7.6.x version, e.g. 7.6.8.
+    ConstraintDescription: Must be a 7.6.x version, e.g. 7.6.10.
 
   DotNet8Version:
     Type: String
     Description: >-
-      Exact .NET 8 SDK version installed by the .NET 8 document. 8.0.426 is
-      the latest 8.0 SDK (as of October 2026).
-    Default: "8.0.426"
+      Exact .NET 8 SDK version installed by the .NET 8 document. 8.0.428 is
+      the latest 8.0 SDK (as of December 2026).
+    Default: "8.0.428"
     AllowedPattern: ^8\.0\.\d+$
-    ConstraintDescription: Must be an 8.0.x SDK version, e.g. 8.0.426.
+    ConstraintDescription: Must be an 8.0.x SDK version, e.g. 8.0.428.
 
   DotNet10Version:
     Type: String
     Description: >-
-      Exact .NET 10 SDK version installed by the .NET 10 document. 10.0.402 is
-      the latest 10.0 SDK (as of October 2026).
-    Default: "10.0.402"
+      Exact .NET 10 SDK version installed by the .NET 10 document. 10.0.404 is
+      the latest 10.0 SDK (as of December 2026).
+    Default: "10.0.404"
     AllowedPattern: ^10\.0\.\d+$
-    ConstraintDescription: Must be a 10.0.x SDK version, e.g. 10.0.402.
+    ConstraintDescription: Must be a 10.0.x SDK version, e.g. 10.0.404.
 
   PlaywrightVersion:
     Type: String
     Description: >-
       Playwright version the Playwright document installs the matching
-      Chromium for, into the shared /opt/playwright-browsers. 1.64.1 is the
-      latest release (as of October 2026).
-    Default: "1.64.1"
+      Chromium for, into the shared /opt/playwright-browsers. 1.65.1 is the
+      latest release (as of December 2026).
+    Default: "1.65.1"
     AllowedPattern: ^\d+\.\d+\.\d+$
-    ConstraintDescription: Must be an exact version, e.g. 1.64.1.
+    ConstraintDescription: Must be an exact version, e.g. 1.65.1.
 
   K6V0Version:
     Type: String
@@ -225,39 +225,39 @@ Parameters:
   K6V1Version:
     Type: String
     Description: >-
-      Exact k6 1.x version installed by the k6 1.x document. 1.8.2 is the
-      latest 1.x release (as of October 2026).
-    Default: "1.8.2"
+      Exact k6 1.x version installed by the k6 1.x document. 1.8.3 is the
+      latest 1.x release (as of December 2026).
+    Default: "1.8.3"
     AllowedPattern: ^1\.\d+\.\d+$
-    ConstraintDescription: Must be a 1.x.y version, e.g. 1.8.2.
+    ConstraintDescription: Must be a 1.x.y version, e.g. 1.8.3.
 
   AwsCliV2Version:
     Type: String
     Description: >-
-      Exact AWS CLI 2.x version installed by the AWS CLI 2.x document. 2.38.5
-      is the latest 2.x release (as of October 2026).
-    Default: "2.38.5"
+      Exact AWS CLI 2.x version installed by the AWS CLI 2.x document. 2.43.0
+      is the latest 2.x release (as of December 2026).
+    Default: "2.43.0"
     AllowedPattern: ^2\.\d+\.\d+$
-    ConstraintDescription: Must be a 2.x.y version, e.g. 2.38.5.
+    ConstraintDescription: Must be a 2.x.y version, e.g. 2.43.0.
 
   GhCliV2Version:
     Type: String
     Description: >-
       Exact GitHub CLI 2.x version installed by the GitHub CLI 2.x document.
-      2.103.2 is the latest 2.x release (as of October 2026).
-    Default: "2.103.2"
+      2.106.0 is the latest 2.x release (as of December 2026).
+    Default: "2.106.0"
     AllowedPattern: ^2\.\d+\.\d+$
-    ConstraintDescription: Must be a 2.x.y version, e.g. 2.103.2.
+    ConstraintDescription: Must be a 2.x.y version, e.g. 2.106.0.
 
   AzCliV2Version:
     Type: String
     Description: >-
       Exact Azure CLI 2.x version installed (with the azure-devops extension)
       by the Azure CLI 2.x document on servers with SourceProvider=AzureDevOps.
-      2.91.0 is the latest 2.x release (as of October 2026).
-    Default: "2.91.0"
+      2.94.0 is the latest 2.x release (as of December 2026).
+    Default: "2.94.0"
     AllowedPattern: ^2\.\d+\.\d+$
-    ConstraintDescription: Must be a 2.x.y version, e.g. 2.91.0.
+    ConstraintDescription: Must be a 2.x.y version, e.g. 2.94.0.
 
   VpcMode:
     Type: String
