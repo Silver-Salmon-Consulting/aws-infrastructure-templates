@@ -760,8 +760,8 @@ instance, which needs outbound internet.
 **Permissions.** The CloudDev permission set allows `ssm:StartSession` on
 instances tagged `CloudDevEnvironment=<stack>`, using only the shell document
 (`SSM-SessionManagerRunShell`) and the SSH tunnel document (`AWS-StartSSHSession`),
-and lets you end or resume your own sessions. Anyone who can start a session gets a
-shell on the server, so assign the permission set accordingly.
+and lets you open the data channel of, end or resume your own sessions. Anyone who
+can start a session gets a shell on the server, so assign the permission set accordingly.
 
 > Why no public-IP output? The public IP is **ephemeral**: it changes on every
 > stop/start, which the idle auto-stop safeguard (below) triggers. Session Manager
