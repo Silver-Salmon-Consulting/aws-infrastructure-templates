@@ -1,12 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 
-Description: >-
-  IAM Identity Center permission set for CloudDev developers. Grants starting,
-  stopping and rebooting the dev servers of one CloudDev environment, and
-  applying that environment's SSM documents to them (Run Command, or
-  re-running the tag-targeted associations). Deploy in the Identity Center
-  management (or delegated administrator) account, then assign the permission
-  set to the account(s) that host the environment.
+Description: IAM Identity Center permission set for CloudDev developers.
 
 # ---------------------------------------------------------------------------
 # Metadata

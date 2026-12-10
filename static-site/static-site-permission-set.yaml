@@ -1,11 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 
-Description: >-
-  IAM Identity Center permission set for static site editors. Grants managing
-  objects in the static-site.yaml bucket(s) (matched by bucket name prefix) and
-  invoking their cache invalidation function. Deploy in the Identity Center management
-  (or delegated administrator) account, then assign the permission set to the
-  account(s) that host the static site stack.
+Description: IAM Identity Center permission set for static site editors.
 
 Metadata:
   AWS::CloudFormation::Interface:
