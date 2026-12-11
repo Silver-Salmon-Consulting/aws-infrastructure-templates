@@ -113,7 +113,8 @@ Parameters:
     Description: >-
       Comma-separated custom labels, no spaces. "self-hosted", "linux" and the
       architecture label (x64 / arm64) are always added. A job is only run if
-      every label in its runs-on is one of the runner's labels.
+      every label in its runs-on is one of the runner's labels and at least one
+      is "self-hosted" or a custom label, so "runs-on: fargate" works.
 
   ContainerImage:
     Type: String
@@ -594,6 +595,8 @@ Resources:
           sm, sqs = boto3.client("secretsmanager"), boto3.client("sqs")
           KEY = None
           OURS = {x.strip().lower() for x in E["RUNNER_LABELS"].split(",")}
+          # Labels that mark a job as meant for us; "linux" or "x64" alone do not.
+          MARKERS = OURS - {"linux", "x64", "arm64"}
 
           def out(code, msg):
               print(code, msg)
@@ -618,7 +621,7 @@ Resources:
               if not repo.lower().startswith(want_repo.lower()) or (E["REPO"] and repo.lower() != want_repo.lower()):
                   return out(202, "ignored repo " + repo)
               labels = {x.lower() for x in job.get("labels", [])}
-              if "self-hosted" not in labels or not labels <= OURS:
+              if not labels & MARKERS or not labels <= OURS:
                   return out(202, "ignored labels")
               sqs.send_message(QueueUrl=E["QUEUE_URL"], MessageBody=json.dumps({"job_id": job["id"], "repo": repo}))
               return out(202, "queued job %s" % job["id"])
