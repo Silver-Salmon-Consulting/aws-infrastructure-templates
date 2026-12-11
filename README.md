@@ -1111,7 +1111,10 @@ aws cloudformation deploy \
   --parameter-overrides GitHubOrg=my-org GitHubRepo=my-repo \
       GitHubPat=<token> RunnerLabels=fargate
 
-# 2. Build and push the runner image (outputs: RunnerRepositoryUri)
+# 2. Runner image: either deploy with the published one, built by the
+#    "Build runner image" workflow (no Docker or ECR needed):
+#      ContainerImage=ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest
+#    or build your own and push it (outputs: RunnerRepositoryUri):
 cd github/runner/image
 aws ecr get-login-password | docker login --username AWS --password-stdin <repo-uri-host>
 docker buildx build --platform linux/amd64 -t <RunnerRepositoryUri>:latest --push .
@@ -1121,7 +1124,7 @@ docker buildx build --platform linux/amd64 -t <RunnerRepositoryUri>:latest --pus
 #    Secret = output of the WebhookSecretCommand output, event = "Workflow jobs"
 
 # 4. In workflows
-#    runs-on: [self-hosted, linux, x64, fargate]
+#    runs-on: [self-hosted, linux, x64, fargate]   (or just: runs-on: fargate)
 ```
 
 | Parameter | Default | Purpose |
@@ -1148,6 +1151,10 @@ Notes and limits:
   truly pay-per-job setup; runner tasks still have no inbound access.
 - Runners reach github.com, so private subnets need the NAT; the endpoints only
   save NAT data charges.
+- The image has git, curl, jq, zip, the AWS CLI and `gh`, not everything a
+  GitHub-hosted runner has. Rebuild and push it after changing the Dockerfile.
+- Jobs with `container:` or `services:` cannot run here (no Docker); keep them
+  on a GitHub-hosted runner.
 - Fargate cannot run Docker-in-Docker or privileged containers, so jobs that
   build images with the Docker daemon need Kaniko/Buildah or a different runner.
 - Jobs wait up to an hour in the queue when `MaxRunners` is reached, then are
