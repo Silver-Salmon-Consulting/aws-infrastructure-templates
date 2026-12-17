@@ -793,6 +793,7 @@ Resources:
                   - sqs:ReceiveMessage
                   - sqs:DeleteMessage
                   - sqs:GetQueueAttributes
+                  - sqs:ChangeMessageVisibility
                 Resource: !GetAtt JobQueue.Arn
               - Effect: Allow
                 Action: ecs:RunTask
@@ -840,6 +841,7 @@ Resources:
               - !If [IsArm, arm64, x64]
               - !Ref RunnerLabels
           MAX_RUNNERS: !Ref MaxRunners
+          QUEUE_URL: !Ref JobQueue
           CLUSTER: !Ref Cluster
           TASK_DEFINITION: !Ref TaskDefinition
           CAPACITY_PROVIDER: !If [UseSpot, FARGATE_SPOT, FARGATE]
@@ -853,7 +855,7 @@ Resources:
         ZipFile: |
           import json, os, urllib.error, urllib.request, boto3
           E = os.environ
-          ecs, sm = boto3.client("ecs"), boto3.client("secretsmanager")
+          ecs, sm, sqs = boto3.client("ecs"), boto3.client("secretsmanager"), boto3.client("sqs")
           PAT = None
 
           def gh(method, path, body=None, ok=()):
@@ -876,11 +878,20 @@ Resources:
               for rec in event["Records"]:
                   m = json.loads(rec["body"])
                   job = gh("GET", "/repos/%s/actions/jobs/%s" % (m["repo"], m["job_id"]), ok=(404,))
+                  if not job:
+                      # A job created a moment ago can be invisible to the API for a
+                      # second or two; look again shortly before giving up on it.
+                      if int(rec["attributes"]["ApproximateReceiveCount"]) < 5:
+                          sqs.change_message_visibility(
+                              QueueUrl=E["QUEUE_URL"], ReceiptHandle=rec["receiptHandle"], VisibilityTimeout=5)
+                          raise RuntimeError("job %s not found yet, retry" % m["job_id"])
+                      print("skip job", m["job_id"], "(not found)")
+                      continue
                   # A runner takes whichever matching job is waiting, not necessarily the
                   # one it was started for, so a job that is already running may have
                   # taken the place of another still-queued job. Only skip jobs that
-                  # are finished or gone (cancelled before we got here).
-                  if not job or job["status"] == "completed":
+                  # are finished (cancelled before we got here).
+                  if job["status"] == "completed":
                       print("skip job", m["job_id"])
                       continue
                   running = sum(len(p["taskArns"]) for p in ecs.get_paginator("list_tasks").paginate(
