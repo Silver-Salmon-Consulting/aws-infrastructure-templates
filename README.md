@@ -1164,6 +1164,44 @@ Notes and limits:
 - The JIT config is passed to the task as an environment override; it is
   single-use and only valid for that one runner.
 
+## GitHub Actions AWS access (OIDC)
+
+`github/oidc/github-actions-oidc-role.yaml` creates an IAM role that one
+repository's workflows assume with short-lived credentials, so no AWS keys are
+stored in GitHub. Deploy one stack per repository (or per deployment job). It
+works on GitHub-hosted runners and on the Fargate runners above.
+
+```bash
+aws cloudformation deploy \
+  --template-file github/oidc/github-actions-oidc-role.yaml \
+  --stack-name gha-role-my-repo --capabilities CAPABILITY_IAM \
+  --parameter-overrides GitHubOrg=my-org GitHubRepo=my-repo \
+      ManagedPolicyArns=<policy-arn>
+```
+
+An account holds only one GitHub OIDC provider. The first stack creates it (and
+it is kept if that stack is deleted); add `CreateOidcProvider=false` to every
+later one. By default only runs on `main` can assume the role; change
+`GitHubBranch`, or set `GitHubEnvironment` to trust an environment instead.
+
+```yaml
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  deploy:
+    runs-on: fargate
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: <RoleArn output>
+          aws-region: <region>
+      - run: aws sts get-caller-identity
+```
+
+If the sign-in step is refused, check the token's `sub` claim against the role's
+trust policy and pass the exact value as `SubjectOverride`.
+
 ## Roadmap / parked ideas
 
 - **Ubuntu dev server** — a sibling of the Amazon Linux server templates (apt,
