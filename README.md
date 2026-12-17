@@ -1087,9 +1087,11 @@ single-use GitHub Actions self-hosted runners on AWS Fargate. Idle, nothing runs
 
 ```
 GitHub workflow_job webhook
-  -> API Gateway (HTTP API, POST /webhook)
-  -> Lambda "webhook": verifies X-Hub-Signature-256 (HMAC), filters repo/labels
-  -> SQS queue (+ DLQ): buffers and rate-limits
+  -> API Gateway (REST API, POST /prod/webhook) writes it straight to an SQS
+     "ingress" queue, with no Lambda in between
+  -> Lambda "webhook" (at most 2 at a time): verifies X-Hub-Signature-256
+     (HMAC), filters repo/labels, and queues the job
+  -> SQS job queue (+ DLQ): buffers and rate-limits
   -> Lambda "scale-up": confirms the job is still queued, enforces MaxRunners,
      creates a just-in-time (JIT) runner via the GitHub API, calls ecs:RunTask
   -> Fargate task (one container): run.sh --jitconfig  -> runs ONE job -> exits
@@ -1154,6 +1156,14 @@ ignores jobs whose labels it does not own, so workflows pick a flavor purely
 with `runs-on`. Each stack creates its own VPC, so mind the per-region VPC quota.
 
 Notes and limits:
+
+- **Bursts are buffered, not dropped.** API Gateway writes every delivery to
+  SQS itself, so a flood of job events cannot be rejected by the account's
+  Lambda concurrency limit (new accounts start at 10). The webhook Lambda then
+  drains the queue at its own pace. Signatures are checked after the queue, so
+  junk can be queued but never starts a runner.
+- The webhook URL is `https://<id>.execute-api.<region>.amazonaws.com/prod/webhook`
+  (the `WebhookUrl` output); the content type must be `application/json`.
 
 - **Idle cost** is zero except the NAT gateway in the default `SingleNat` mode
   (Secrets Manager secrets are about $0.80/month). Use `NatMode=PublicIp` for a

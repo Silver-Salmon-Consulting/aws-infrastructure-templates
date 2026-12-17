@@ -2,10 +2,10 @@ AWSTemplateFormatVersion: "2010-09-09"
 
 Description: >-
   On-demand, ephemeral GitHub Actions self-hosted runners on AWS Fargate. A
-  GitHub workflow_job webhook hits API Gateway, a Lambda validates the HMAC
-  signature and enqueues the job in SQS, and a second Lambda registers a
-  just-in-time (JIT) runner and starts a Fargate task that runs exactly one job
-  and exits. Nothing runs when idle (see NatMode for the one optional idle cost).
+  GitHub workflow_job webhook hits API Gateway, which writes it straight into an
+  SQS queue; a Lambda validates the HMAC signature and enqueues the job, and a
+  second Lambda registers a just-in-time (JIT) runner and starts a Fargate task
+  that runs exactly one job and exits. Nothing runs when idle (see NatMode for the one optional idle cost).
 
 # ---------------------------------------------------------------------------
 # Metadata
@@ -440,6 +440,19 @@ Resources:
         deadLetterTargetArn: !GetAtt JobDeadLetterQueue.Arn
         maxReceiveCount: 60
 
+  # Raw webhook deliveries, written by API Gateway with no Lambda in between so
+  # a burst of events is buffered, not rejected, whatever the account's Lambda
+  # concurrency limit is.
+  IngressQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      SqsManagedSseEnabled: true
+      VisibilityTimeout: 60
+      MessageRetentionPeriod: 86400
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt JobDeadLetterQueue.Arn
+        maxReceiveCount: 20
+
   # =========================================================================
   # Container registry, cluster, task
   # =========================================================================
@@ -529,7 +542,7 @@ Resources:
               awslogs-stream-prefix: runner
 
   # =========================================================================
-  # Webhook handler (API Gateway -> Lambda -> SQS)
+  # Webhook (API Gateway -> SQS ingress queue -> Lambda -> SQS job queue)
   # =========================================================================
   WebhookLogGroup:
     Type: AWS::Logs::LogGroup
@@ -563,12 +576,18 @@ Resources:
               - Effect: Allow
                 Action: sqs:SendMessage
                 Resource: !GetAtt JobQueue.Arn
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: !GetAtt IngressQueue.Arn
 
   WebhookFunction:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: !Sub "${AWS::StackName}-webhook"
-      Description: Validates GitHub workflow_job webhooks and enqueues queued jobs.
+      Description: Reads webhook deliveries from the ingress queue, validates them and enqueues queued jobs.
       Runtime: python3.13
       Architectures: [arm64]
       Handler: index.handler
@@ -590,7 +609,7 @@ Resources:
               - !Ref RunnerLabels
       Code:
         ZipFile: |
-          import base64, hashlib, hmac, json, os, boto3
+          import hashlib, hmac, json, os, boto3
           E = os.environ
           sm, sqs = boto3.client("secretsmanager"), boto3.client("sqs")
           KEY = None
@@ -598,72 +617,144 @@ Resources:
           # Labels that mark a job as meant for us; "linux" or "x64" alone do not.
           MARKERS = OURS - {"linux", "x64", "arm64"}
 
-          def out(code, msg):
-              print(code, msg)
-              return {"statusCode": code, "body": msg}
+          def out(msg):
+              print(msg)
 
-          def handler(event, context):
+          def handle(rec):
               global KEY
               KEY = KEY or sm.get_secret_value(SecretId=E["WEBHOOK_SECRET_ARN"])["SecretString"].encode()
-              raw = event.get("body") or ""
-              raw = base64.b64decode(raw) if event.get("isBase64Encoded") else raw.encode()
-              h = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+              a = rec.get("messageAttributes") or {}
+              # API Gateway prefixes both values so they are never empty.
+              sig = (a.get("signature") or {}).get("stringValue", "")[4:]
+              event = (a.get("event") or {}).get("stringValue", "")[3:]
+              raw = rec["body"].encode()
               want = "sha256=" + hmac.new(KEY, raw, hashlib.sha256).hexdigest()
-              if not hmac.compare_digest(h.get("x-hub-signature-256", ""), want):
-                  return out(401, "bad signature")
-              if h.get("x-github-event") == "ping":
-                  return out(200, "pong")
+              if not hmac.compare_digest(sig, want):
+                  return out("dropped: bad signature")
+              if event != "workflow_job":
+                  return out("ignored event " + event)
               p = json.loads(raw)
-              if h.get("x-github-event") != "workflow_job" or p.get("action") != "queued":
-                  return out(202, "ignored event")
+              if p.get("action") != "queued":
+                  return out("ignored action " + str(p.get("action")))
               job, repo = p["workflow_job"], p["repository"]["full_name"]
               want_repo = E["OWNER"] + "/" + E["REPO"] if E["REPO"] else E["OWNER"] + "/"
               if not repo.lower().startswith(want_repo.lower()) or (E["REPO"] and repo.lower() != want_repo.lower()):
-                  return out(202, "ignored repo " + repo)
+                  return out("ignored repo " + repo)
               labels = {x.lower() for x in job.get("labels", [])}
               if not labels & MARKERS or not labels <= OURS:
-                  return out(202, "ignored labels")
+                  return out("ignored labels")
               sqs.send_message(QueueUrl=E["QUEUE_URL"], MessageBody=json.dumps({"job_id": job["id"], "repo": repo}))
-              return out(202, "queued job %s" % job["id"])
+              out("queued job %s" % job["id"])
 
-  WebhookApi:
-    Type: AWS::ApiGatewayV2::Api
-    Properties:
-      Name: !Sub "${AWS::StackName}-webhook"
-      ProtocolType: HTTP
+          def handler(event, context):
+              failed = []
+              for rec in event["Records"]:
+                  try:
+                      handle(rec)
+                  except Exception as e:
+                      print("error", rec["messageId"], repr(e))
+                      failed.append({"itemIdentifier": rec["messageId"]})
+              return {"batchItemFailures": failed}
 
-  WebhookIntegration:
-    Type: AWS::ApiGatewayV2::Integration
-    Properties:
-      ApiId: !Ref WebhookApi
-      IntegrationType: AWS_PROXY
-      IntegrationUri: !GetAtt WebhookFunction.Arn
-      PayloadFormatVersion: "2.0"
-
-  WebhookRoute:
-    Type: AWS::ApiGatewayV2::Route
-    Properties:
-      ApiId: !Ref WebhookApi
-      RouteKey: POST /webhook
-      Target: !Sub "integrations/${WebhookIntegration}"
-
-  WebhookStage:
-    Type: AWS::ApiGatewayV2::Stage
-    Properties:
-      ApiId: !Ref WebhookApi
-      StageName: $default
-      AutoDeploy: true
-      DefaultRouteSettings:
-        ThrottlingBurstLimit: 50
-        ThrottlingRateLimit: 25
-
-  WebhookInvokePermission:
-    Type: AWS::Lambda::Permission
+  # Reads the ingress queue at a bounded rate (2 concurrent runs at most), which
+  # leaves the rest of the account's Lambda concurrency to scale-up.
+  WebhookEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
     Properties:
       FunctionName: !Ref WebhookFunction
-      Action: lambda:InvokeFunction
-      Principal: apigateway.amazonaws.com
-      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${WebhookApi}/*/POST/webhook"
+      EventSourceArn: !GetAtt IngressQueue.Arn
+      BatchSize: 10
+      FunctionResponseTypes: [ReportBatchItemFailures]
+      ScalingConfig:
+        MaximumConcurrency: 2
+      Enabled: true
+
+  # API Gateway writes each delivery to the ingress queue itself (no Lambda).
+  # The signature and event type travel as message attributes; the body is
+  # unchanged so the HMAC can be checked later. Each value gets a prefix because
+  # SQS rejects empty attribute values.
+  ApiToSqsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: apigateway.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: send-to-ingress-queue
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt IngressQueue.Arn
+
+  WebhookRestApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub "${AWS::StackName}-webhook"
+      Description: Receives GitHub workflow_job webhooks and writes them to SQS.
+      EndpointConfiguration:
+        Types: [REGIONAL]
+
+  WebhookResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref WebhookRestApi
+      ParentId: !GetAtt WebhookRestApi.RootResourceId
+      PathPart: webhook
+
+  WebhookMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref WebhookRestApi
+      ResourceId: !Ref WebhookResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      MethodResponses:
+        - StatusCode: "202"
+        - StatusCode: "500"
+      Integration:
+        Type: AWS
+        IntegrationHttpMethod: POST
+        Uri: !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}:sqs:path/${AWS::AccountId}/${IngressQueue.QueueName}"
+        Credentials: !GetAtt ApiToSqsRole.Arn
+        PassthroughBehavior: NEVER
+        RequestParameters:
+          integration.request.header.Content-Type: "'application/x-www-form-urlencoded'"
+        RequestTemplates:
+          application/json: |-
+            #set($sig = "sig:$input.params('X-Hub-Signature-256')")
+            #set($event = "ev:$input.params('X-GitHub-Event')")
+            Action=SendMessage&MessageBody=$util.urlEncode($input.body)&MessageAttribute.1.Name=signature&MessageAttribute.1.Value.DataType=String&MessageAttribute.1.Value.StringValue=$util.urlEncode($sig)&MessageAttribute.2.Name=event&MessageAttribute.2.Value.DataType=String&MessageAttribute.2.Value.StringValue=$util.urlEncode($event)
+        IntegrationResponses:
+          - StatusCode: "202"
+            SelectionPattern: "2\\d{2}"
+            ResponseTemplates:
+              application/json: '{"status":"queued"}'
+          - StatusCode: "500"
+            ResponseTemplates:
+              application/json: '{"status":"error"}'
+
+  WebhookDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn: WebhookMethod
+    Properties:
+      RestApiId: !Ref WebhookRestApi
+
+  WebhookApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      RestApiId: !Ref WebhookRestApi
+      DeploymentId: !Ref WebhookDeployment
+      StageName: prod
+      MethodSettings:
+        - HttpMethod: "*"
+          ResourcePath: "/*"
+          ThrottlingBurstLimit: 500
+          ThrottlingRateLimit: 100
 
   # =========================================================================
   # Scale-up handler (SQS -> Lambda -> JIT config -> Fargate RunTask)
@@ -824,7 +915,7 @@ Resources:
 Outputs:
   WebhookUrl:
     Description: Payload URL for the GitHub webhook (content type application/json, event "Workflow jobs").
-    Value: !Sub "https://${WebhookApi}.execute-api.${AWS::Region}.amazonaws.com/webhook"
+    Value: !Sub "https://${WebhookRestApi}.execute-api.${AWS::Region}.amazonaws.com/${WebhookApiStage}/webhook"
 
   WebhookSecretCommand:
     Description: Command that prints the value to enter as the GitHub webhook "Secret".
@@ -845,10 +936,14 @@ Outputs:
     Description: ECS cluster the runner tasks run in.
     Value: !Ref Cluster
 
+  IngressQueueUrl:
+    Description: SQS queue holding raw webhook deliveries until they are validated.
+    Value: !Ref IngressQueue
+
   JobQueueUrl:
     Description: SQS queue buffering queued jobs.
     Value: !Ref JobQueue
 
   DeadLetterQueueUrl:
-    Description: Jobs that could not be started land here after repeated failures.
+    Description: Webhook deliveries and jobs that could not be processed land here after repeated failures.
     Value: !Ref JobDeadLetterQueue
