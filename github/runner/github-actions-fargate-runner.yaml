@@ -892,10 +892,12 @@ Resources:
                       print("skip job", m["job_id"], "(not found)")
                       continue
                   # A runner takes whichever matching job is waiting, not necessarily the
-                  # one it was started for, so a job that is already running may have
-                  # taken the place of another still-queued job. Only skip jobs that
-                  # are finished (cancelled before we got here).
-                  if job["status"] == "completed":
+                  # one it was started for. If this job already ran (or is running) on
+                  # another runner, that runner was started for a different job, which
+                  # is still waiting, so we still owe one runner. Only a job that
+                  # finished without ever getting a runner (cancelled or skipped while
+                  # queued) needs none.
+                  if job["status"] == "completed" and not job.get("runner_id"):
                       print("skip job", m["job_id"])
                       continue
                   running = sum(len(p["taskArns"]) for p in ecs.get_paginator("list_tasks").paginate(
