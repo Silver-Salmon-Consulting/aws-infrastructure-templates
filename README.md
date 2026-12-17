@@ -1114,6 +1114,8 @@ aws cloudformation deploy \
 # 2. Runner image: either deploy with the published one, built by the
 #    "Build runner image" workflow (no Docker or ECR needed):
 #      ContainerImage=ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest
+#    Branches that change the image publish it under the branch name instead
+#    of latest (feature/x -> :feature-x), for trying changes before merging.
 #    or build your own and push it (outputs: RunnerRepositoryUri):
 cd github/runner/image
 aws ecr get-login-password | docker login --username AWS --password-stdin <repo-uri-host>
