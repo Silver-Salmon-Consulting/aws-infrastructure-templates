@@ -1109,7 +1109,7 @@ aws cloudformation deploy \
   --template-file github/runner/github-actions-fargate-runner.yaml \
   --stack-name gha-fargate-runner --capabilities CAPABILITY_IAM \
   --parameter-overrides GitHubOrg=my-org GitHubRepo=my-repo \
-      GitHubPat=<token> RunnerLabels=silversalmon-generic
+      GitHubPat=<token> RunnerLabels=silversalmon-gh-generic
 
 # 2. Runner image: either deploy with the published one, built by the
 #    "Build runner image" workflow (no Docker or ECR needed):
@@ -1126,7 +1126,7 @@ docker buildx build --platform linux/amd64 -t <RunnerRepositoryUri>:latest --pus
 #    Secret = output of the WebhookSecretCommand output, event = "Workflow jobs"
 
 # 4. In workflows
-#    runs-on: silversalmon-generic   (or: [self-hosted, linux, x64, silversalmon-generic])
+#    runs-on: silversalmon-gh-generic   (or: [self-hosted, linux, x64, silversalmon-gh-generic])
 ```
 
 | Parameter | Default | Purpose |
@@ -1147,7 +1147,7 @@ docker buildx build --platform linux/amd64 -t <RunnerRepositoryUri>:latest --pus
 | `CreateInterfaceEndpoints` | `false` | ECR/Logs interface endpoints (hourly cost) |
 
 Runner flavors: one stack is one kind of runner. To add another (for example
-`silversalmon-generic-with-ai`, with more tools in its image), deploy a second
+`silversalmon-gh-generic-with-ai`, with more tools in its image), deploy a second
 stack with its own stack name, `RunnerLabels` and `ContainerImage`, and add a
 second webhook for it. Each webhook receives every job event and its stack
 ignores jobs whose labels it does not own, so workflows pick a flavor purely
@@ -1197,7 +1197,7 @@ permissions:
   contents: read
 jobs:
   deploy:
-    runs-on: silversalmon-generic
+    runs-on: silversalmon-gh-generic
     steps:
       - uses: aws-actions/configure-aws-credentials@v5
         with:
