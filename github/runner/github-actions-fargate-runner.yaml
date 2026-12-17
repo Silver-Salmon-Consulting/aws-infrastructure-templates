@@ -876,7 +876,11 @@ Resources:
               for rec in event["Records"]:
                   m = json.loads(rec["body"])
                   job = gh("GET", "/repos/%s/actions/jobs/%s" % (m["repo"], m["job_id"]), ok=(404,))
-                  if not job or job["status"] != "queued":
+                  # A runner takes whichever matching job is waiting, not necessarily the
+                  # one it was started for, so a job that is already running may have
+                  # taken the place of another still-queued job. Only skip jobs that
+                  # are finished or gone (cancelled before we got here).
+                  if not job or job["status"] == "completed":
                       print("skip job", m["job_id"])
                       continue
                   running = sum(len(p["taskArns"]) for p in ecs.get_paginator("list_tasks").paginate(
