@@ -438,7 +438,7 @@ Resources:
       MessageRetentionPeriod: 3600
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt JobDeadLetterQueue.Arn
-        maxReceiveCount: 60
+        maxReceiveCount: 360
 
   # Raw webhook deliveries, written by API Gateway with no Lambda in between so
   # a burst of events is buffered, not rejected, whatever the account's Lambda
@@ -868,11 +868,16 @@ Resources:
                            "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
               try:
                   with urllib.request.urlopen(req, timeout=15) as r:
-                      return json.load(r)
+                      data = r.read()
+                      return json.loads(data) if data else None
               except urllib.error.HTTPError as e:
                   if e.code in ok:
                       return None
                   raise RuntimeError("GitHub %s %s -> %s %s" % (method, path, e.code, e.read()[:300]))
+
+          def retry_soon(rec, seconds=10):
+              sqs.change_message_visibility(
+                  QueueUrl=E["QUEUE_URL"], ReceiptHandle=rec["receiptHandle"], VisibilityTimeout=seconds)
 
           def handler(event, context):
               for rec in event["Records"]:
@@ -882,8 +887,7 @@ Resources:
                       # A job created a moment ago can be invisible to the API for a
                       # second or two; look again shortly before giving up on it.
                       if int(rec["attributes"]["ApproximateReceiveCount"]) < 5:
-                          sqs.change_message_visibility(
-                              QueueUrl=E["QUEUE_URL"], ReceiptHandle=rec["receiptHandle"], VisibilityTimeout=5)
+                          retry_soon(rec, 5)
                           raise RuntimeError("job %s not found yet, retry" % m["job_id"])
                       print("skip job", m["job_id"], "(not found)")
                       continue
@@ -897,6 +901,7 @@ Resources:
                   running = sum(len(p["taskArns"]) for p in ecs.get_paginator("list_tasks").paginate(
                       cluster=E["CLUSTER"], desiredStatus="RUNNING"))
                   if running >= int(E["MAX_RUNNERS"]):
+                      retry_soon(rec)
                       raise RuntimeError("at MAX_RUNNERS (%d), retry later" % running)
                   base = "/repos/%s/%s" % (E["OWNER"], E["REPO"]) if E["REPO"] else "/orgs/" + E["OWNER"]
                   jit = gh("POST", base + "/actions/runners/generate-jitconfig", {
@@ -913,6 +918,10 @@ Resources:
                       overrides={"containerOverrides": [{"name": "runner", "environment": [
                           {"name": "RUNNER_JIT_CONFIG", "value": jit["encoded_jit_config"]}]}]})
                   if r["failures"]:
+                      # Usually the account's Fargate vCPU quota. Remove the runner
+                      # registration that will never connect, and try again soon.
+                      gh("DELETE", base + "/actions/runners/%s" % jit["runner"]["id"], ok=(404,))
+                      retry_soon(rec)
                       raise RuntimeError("run_task failed: %s" % r["failures"])
                   print("started", r["tasks"][0]["taskArn"], "for job", m["job_id"])
 
