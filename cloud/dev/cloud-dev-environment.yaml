@@ -174,11 +174,11 @@ Parameters:
     Type: String
     Description: >-
       Exact PowerShell 7.6.x release installed by the PowerShell 7.6 document.
-      7.6.10 is the latest 7.6 release, the current LTS line (as of December
+      7.6.11 is the latest 7.6 release, the current LTS line (as of December
       2026).
-    Default: "7.6.10"
+    Default: "7.6.11"
     AllowedPattern: ^7\.6\.\d+$
-    ConstraintDescription: Must be a 7.6.x version, e.g. 7.6.10.
+    ConstraintDescription: Must be a 7.6.x version, e.g. 7.6.11.
 
   DotNet8Version:
     Type: String
@@ -192,21 +192,21 @@ Parameters:
   DotNet10Version:
     Type: String
     Description: >-
-      Exact .NET 10 SDK version installed by the .NET 10 document. 10.0.404 is
+      Exact .NET 10 SDK version installed by the .NET 10 document. 10.0.405 is
       the latest 10.0 SDK (as of December 2026).
-    Default: "10.0.404"
+    Default: "10.0.405"
     AllowedPattern: ^10\.0\.\d+$
-    ConstraintDescription: Must be a 10.0.x SDK version, e.g. 10.0.404.
+    ConstraintDescription: Must be a 10.0.x SDK version, e.g. 10.0.405.
 
   PlaywrightVersion:
     Type: String
     Description: >-
       Playwright version the Playwright document installs the matching
-      Chromium for, into the shared /opt/playwright-browsers. 1.65.1 is the
+      Chromium for, into the shared /opt/playwright-browsers. 1.66.1 is the
       latest release (as of December 2026).
-    Default: "1.65.1"
+    Default: "1.66.1"
     AllowedPattern: ^\d+\.\d+\.\d+$
-    ConstraintDescription: Must be an exact version, e.g. 1.65.1.
+    ConstraintDescription: Must be an exact version, e.g. 1.66.1.
 
   K6V0Version:
     Type: String
@@ -229,30 +229,30 @@ Parameters:
   AwsCliV2Version:
     Type: String
     Description: >-
-      Exact AWS CLI 2.x version installed by the AWS CLI 2.x document. 2.43.0
+      Exact AWS CLI 2.x version installed by the AWS CLI 2.x document. 2.44.3
       is the latest 2.x release (as of December 2026).
-    Default: "2.43.0"
+    Default: "2.44.3"
     AllowedPattern: ^2\.\d+\.\d+$
-    ConstraintDescription: Must be a 2.x.y version, e.g. 2.43.0.
+    ConstraintDescription: Must be a 2.x.y version, e.g. 2.44.3.
 
   GhCliV2Version:
     Type: String
     Description: >-
       Exact GitHub CLI 2.x version installed by the GitHub CLI 2.x document.
-      2.106.0 is the latest 2.x release (as of December 2026).
-    Default: "2.106.0"
+      2.108.0 is the latest 2.x release (as of December 2026).
+    Default: "2.108.0"
     AllowedPattern: ^2\.\d+\.\d+$
-    ConstraintDescription: Must be a 2.x.y version, e.g. 2.106.0.
+    ConstraintDescription: Must be a 2.x.y version, e.g. 2.108.0.
 
   AzCliV2Version:
     Type: String
     Description: >-
       Exact Azure CLI 2.x version installed (with the azure-devops extension)
       by the Azure CLI 2.x document on servers with SourceProvider=AzureDevOps.
-      2.94.0 is the latest 2.x release (as of December 2026).
-    Default: "2.94.0"
+      2.94.1 is the latest 2.x release (as of December 2026).
+    Default: "2.94.1"
     AllowedPattern: ^2\.\d+\.\d+$
-    ConstraintDescription: Must be a 2.x.y version, e.g. 2.94.0.
+    ConstraintDescription: Must be a 2.x.y version, e.g. 2.94.1.
 
   VpcMode:
     Type: String
