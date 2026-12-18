@@ -1,16 +1,17 @@
 name: Build runner image
 
 # Builds the image for the github-actions-fargate-runner stack and publishes it
-# to GHCR. main publishes "latest" and the runner version; any other branch
-# publishes a tag named after the branch. Pushing a git tag such as v1.2.0
-# publishes the image under that same tag. The Playwright image is published
-# under each of those tags with "-playwright" added. Pull requests from forks
-# only build.
-# The weekly run picks up new actions/runner releases, which GitHub requires
-# runners to keep up with.
+# to GHCR:
+#   pull request       pr<number>
+#   push to main       latest and the runner version
+#   git tag such as v1.2.0, that same tag
+# The Playwright image is published under each of those with "-playwright"
+# added. Other branch pushes build nothing. Pull requests from forks only build.
+# The weekly run on main picks up new actions/runner releases, which GitHub
+# requires runners to keep up with.
 on:
   push:
-    branches: ["**"]
+    branches: [main]
     # Release tags. GitHub does not apply "paths" to tag pushes.
     tags: ["v*"]
     paths: &paths
@@ -26,13 +27,18 @@ permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: runner-image-${{ github.ref }}
+  # A newer push to a pull request replaces the build of the older one.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
-    # Same-repository pull requests are already built by the push event.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     env:
-      PUBLISH: ${{ github.event_name != 'pull_request' }}
+      # Forks get a read-only token, so their pull requests only build, as does
+      # a manual run on a branch other than main.
+      PUBLISH: ${{ github.event.pull_request.head.repo.full_name == github.repository || github.ref == 'refs/heads/main' || github.ref_type == 'tag' }}
     steps:
       - uses: actions/checkout@v5
 
@@ -40,22 +46,20 @@ jobs:
         id: meta
         env:
           GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           version="$(gh api repos/actions/runner/releases/latest --jq .tag_name)"
           echo "version=${version#v}" >> "$GITHUB_OUTPUT"
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/gha-fargate-runner"
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
+          if [ -n "$PR_NUMBER" ]; then
+            tags=("pr$PR_NUMBER")
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
             tags=("$GITHUB_REF_NAME")
           elif [ "$GITHUB_REF" = refs/heads/main ]; then
             tags=(latest "${version#v}")
           else
-            # Image tags allow only [A-Za-z0-9_.-], 128 characters, and no
-            # leading "." or "-".
-            tag="$(printf %s "$GITHUB_REF_NAME" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_.-' -)"
-            # A branch must not be able to take over a tag that main or a release publishes.
-            if [[ $tag =~ ^([.-]|latest(-|$)|v[0-9]|[0-9]+\.[0-9]+\.[0-9]+(-|$)) ]]; then tag="branch-$tag"; fi
-            tags=("${tag:0:117}")
+            tags=(manual) # built, never published
           fi
           {
             echo "tags<<EOF"
