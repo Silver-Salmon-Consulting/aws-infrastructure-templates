@@ -1111,7 +1111,7 @@ aws cloudformation deploy \
   --template-file github/runner/github-actions-fargate-runner.yaml \
   --stack-name gha-fargate-runner --capabilities CAPABILITY_IAM \
   --parameter-overrides GitHubOrg=my-org GitHubRepo=my-repo \
-      GitHubPat=<token> RunnerLabels=silversalmon-gh-generic
+      GitHubPat=<token> 'Flavors=[{"label":"silversalmon-gh-generic","cpu":2048,"memory":8192,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest"}]'
 
 # 2. Runner image: either deploy with the published one, built by the
 #    "Build runner image" workflow (no Docker or ECR needed):
@@ -1137,10 +1137,10 @@ docker buildx build --platform linux/amd64 -t <RunnerRepositoryUri>:latest --pus
 | `GitHubRepo` | blank | Repository name; blank = organization-level runners |
 | `GitHubPat` | *(required)* | Token for the scale-up Lambda (fine-grained: repo "Administration: write" + "Actions: read", or org "Self-hosted runners: write") |
 | `RunnerGroupId` | `1` | Runner group (org runners) |
-| `RunnerLabels` | `fargate` | Custom labels; `self-hosted`, `linux`, `x64`/`arm64` always added |
+| `Flavors` | required | JSON array of runners; see [Runner flavors](#runner-flavors) |
 | `ContainerImage` | blank | Image URI; blank = the stack's ECR repository `:latest` |
 | `CpuArchitecture` | `X86_64` | `X86_64` or `ARM64` (must match the image) |
-| `EphemeralStorageGiB` | `30` | Task disk; CPU and memory are 2 vCPU / 8 GB unless a flavor sets them |
+| `EphemeralStorageGiB` | `30` | Task disk, unless a flavor sets `storage` |
 | `UseFargateSpot` | `false` | Spot is cheaper, but interruptions fail the running job |
 | `MaxRunners` | `10` | Concurrent task cap; extra jobs wait in SQS |
 | `MaxRunnerSeconds` | `21600` | Hard per-task time limit (also reaps runners that never get a job) |
@@ -1150,8 +1150,8 @@ docker buildx build --platform linux/amd64 -t <RunnerRepositoryUri>:latest --pus
 
 ### Runner flavors
 
-One stack can offer several runner sizes, picked by `runs-on`. Set the
-`Flavors` parameter to a one-line JSON array:
+The `Flavors` parameter is required. It is a one-line JSON array of every
+runner the stack can start, picked by `runs-on`:
 
 ```json
 [{"label":"silversalmon-gh-small","cpu":1024,"memory":4096,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest"},{"label":"silversalmon-gh-medium","cpu":2048,"memory":8192,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest"},{"label":"silversalmon-gh-large","cpu":4096,"memory":16384,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest","storage":60}]
@@ -1160,18 +1160,16 @@ One stack can offer several runner sizes, picked by `runs-on`. Set the
 - A job names one flavor label, for example `runs-on: silversalmon-gh-large`.
   A job naming two flavors is ignored. Flavor runners carry only their own
   label (plus `self-hosted`, `linux` and the architecture).
-- Jobs that name a `RunnerLabels` label still run, at 2 vCPU /
-  8 GB. Keep those labels different from the flavor labels. With
-  flavors set, a job with only `runs-on: self-hosted` is ignored.
+- There is no default runner. A job that does not name exactly one flavor, such
+  as a bare `runs-on: self-hosted`, is ignored and stays queued on GitHub.
 - Every flavor needs `label`, `cpu`, `memory` and `image`; `storage` is
   optional. Flavors may share an image. Scale-up registers a copy of the task
   definition for each flavor the first time it is needed. Images must match
   `CpuArchitecture` and be public or in this account's ECR. These copies stay
   after the stack is deleted.
 - Flavors share `MaxRunners` and the account's Fargate vCPU quota.
-- Invalid JSON, a missing field or a size Fargate does not allow stops jobs
-  from starting;
-  check the Lambda logs. A moving tag such as `:latest` is pulled again for
+- The Lambda logs say why a job was not picked up: no matching flavor, a flavor
+  missing a field, invalid JSON, or a size Fargate does not allow. A moving tag such as `:latest` is pulled again for
   every task.
 
 Notes and limits:
