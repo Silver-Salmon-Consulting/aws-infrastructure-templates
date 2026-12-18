@@ -1111,7 +1111,7 @@ aws cloudformation deploy \
   --template-file github/runner/github-actions-fargate-runner.yaml \
   --stack-name gha-fargate-runner --capabilities CAPABILITY_IAM \
   --parameter-overrides GitHubOrg=my-org GitHubRepo=my-repo \
-      GitHubPat=<token> RunnerLabels=silversalmon-gh-generic
+      GitHubPat=<token> 'Flavors=[{"label":"silversalmon-gh-generic","cpu":2048,"memory":8192,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest"}]'
 
 # 2. Runner image: either deploy with the published one, built by the
 #    "Build runner image" workflow (no Docker or ECR needed):
@@ -1139,10 +1139,10 @@ docker buildx build --platform linux/amd64 -t <RunnerRepositoryUri>:latest --pus
 | `GitHubRepo` | blank | Repository name; blank = organization-level runners |
 | `GitHubPat` | *(required)* | Token for the scale-up Lambda (fine-grained: repo "Administration: write" + "Actions: read", or org "Self-hosted runners: write") |
 | `RunnerGroupId` | `1` | Runner group (org runners) |
-| `RunnerLabels` | `fargate` | Custom labels; `self-hosted`, `linux`, `x64`/`arm64` always added |
+| `Flavors` | required | JSON array of runners; see [Runner flavors](#runner-flavors) |
 | `ContainerImage` | blank | Image URI; blank = the stack's ECR repository `:latest` |
 | `CpuArchitecture` | `X86_64` | `X86_64` or `ARM64` (must match the image) |
-| `TaskCpu` / `TaskMemory` / `EphemeralStorageGiB` | `2048` / `4096` / `30` | Task size |
+| `EphemeralStorageGiB` | `30` | Task disk, unless a flavor sets `storage` |
 | `UseFargateSpot` | `false` | Spot is cheaper, but interruptions fail the running job |
 | `MaxRunners` | `10` | Concurrent task cap; extra jobs wait in SQS |
 | `MaxRunnerSeconds` | `21600` | Hard per-task time limit (also reaps runners that never get a job) |
@@ -1150,12 +1150,29 @@ docker buildx build --platform linux/amd64 -t <RunnerRepositoryUri>:latest --pus
 | `NatMode` | `SingleNat` | `SingleNat` = private subnets + one NAT (~$32/month idle); `PublicIp` = public subnets, no NAT, no idle cost, still no inbound |
 | `CreateInterfaceEndpoints` | `false` | ECR/Logs interface endpoints (hourly cost) |
 
-Runner flavors: one stack is one kind of runner. To add another (for example
-`silversalmon-gh-generic-with-ai`, with more tools in its image), deploy a second
-stack with its own stack name, `RunnerLabels` and `ContainerImage`, and add a
-second webhook for it. Each webhook receives every job event and its stack
-ignores jobs whose labels it does not own, so workflows pick a flavor purely
-with `runs-on`. Each stack creates its own VPC, so mind the per-region VPC quota.
+### Runner flavors
+
+The `Flavors` parameter is required. It is a one-line JSON array of every
+runner the stack can start, picked by `runs-on`:
+
+```json
+[{"label":"silversalmon-gh-small","cpu":1024,"memory":4096,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest"},{"label":"silversalmon-gh-medium","cpu":2048,"memory":8192,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest"},{"label":"silversalmon-gh-large","cpu":4096,"memory":16384,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest","storage":60}]
+```
+
+- A job names one flavor label, for example `runs-on: silversalmon-gh-large`.
+  A job naming two flavors is ignored. Flavor runners carry only their own
+  label (plus `self-hosted`, `linux` and the architecture).
+- There is no default runner. A job that does not name exactly one flavor, such
+  as a bare `runs-on: self-hosted`, is ignored and stays queued on GitHub.
+- Every flavor needs `label`, `cpu`, `memory` and `image`; `storage` is
+  optional. Flavors may share an image. Scale-up registers a copy of the task
+  definition for each flavor the first time it is needed. Images must match
+  `CpuArchitecture` and be public or in this account's ECR. These copies stay
+  after the stack is deleted.
+- Flavors share `MaxRunners` and the account's Fargate vCPU quota.
+- The Lambda logs say why a job was not picked up: no matching flavor, a flavor
+  missing a field, invalid JSON, or a size Fargate does not allow. A moving tag such as `:latest` is pulled again for
+  every task.
 
 Notes and limits:
 

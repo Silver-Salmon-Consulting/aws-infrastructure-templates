@@ -1,11 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 
-Description: >-
-  On-demand, ephemeral GitHub Actions self-hosted runners on AWS Fargate. A
-  GitHub workflow_job webhook hits API Gateway, which writes it straight into an
-  SQS queue; a Lambda validates the HMAC signature and enqueues the job, and a
-  second Lambda registers a just-in-time (JIT) runner and starts a Fargate task
-  that runs exactly one job and exits. Nothing runs when idle (see NatMode for the one optional idle cost).
+Description: On-demand, ephemeral GitHub Actions self-hosted runners on AWS Fargate.
 
 # ---------------------------------------------------------------------------
 # Metadata
@@ -20,14 +15,12 @@ Metadata:
           - GitHubRepo
           - GitHubPat
           - RunnerGroupId
-          - RunnerLabels
+          - Flavors
       - Label:
           default: Runner container
         Parameters:
           - ContainerImage
           - CpuArchitecture
-          - TaskCpu
-          - TaskMemory
           - EphemeralStorageGiB
           - UseFargateSpot
           - MaxRunnerSeconds
@@ -55,8 +48,8 @@ Metadata:
         default: GitHub personal access token
       RunnerGroupId:
         default: Runner group ID
-      RunnerLabels:
-        default: Custom runner labels
+      Flavors:
+        default: Runner flavors (JSON)
       ContainerImage:
         default: Runner container image (blank = use the stack's ECR repository)
       UseFargateSpot:
@@ -106,15 +99,18 @@ Parameters:
       Runner group the runners join. 1 is the "Default" group; for repository
       runners always leave this at 1.
 
-  RunnerLabels:
+  Flavors:
     Type: String
-    Default: fargate
-    AllowedPattern: "^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$"
+    AllowedPattern: "^\\[.*\\]$"
+    ConstraintDescription: Must be a JSON array on one line.
     Description: >-
-      Comma-separated custom labels, no spaces. "self-hosted", "linux" and the
-      architecture label (x64 / arm64) are always added. A job is only run if
-      every label in its runs-on is one of the runner's labels and at least one
-      is "self-hosted" or a custom label, so "runs-on: fargate" works.
+      Every runner this stack can start, as a one-line JSON array, for example
+      [{"label":"my-small","cpu":1024,"memory":4096,"image":"<uri>"},
+      {"label":"my-large","cpu":4096,"memory":16384,"image":"<uri>","storage":60}].
+      Each flavor needs label, cpu (units), memory (MiB) and image (same CPU
+      architecture); storage (GiB) is optional. cpu and memory must be a valid
+      Fargate combination. A job runs only if its runs-on names one flavor label;
+      the webhook Lambda logs the jobs it ignores.
 
   ContainerImage:
     Type: String
@@ -129,17 +125,6 @@ Parameters:
     Default: X86_64
     AllowedValues: [X86_64, ARM64]
     Description: Must match the architecture the container image was built for.
-
-  TaskCpu:
-    Type: String
-    Default: "2048"
-    AllowedValues: ["256", "512", "1024", "2048", "4096", "8192", "16384"]
-    Description: Fargate task CPU units. Must be a valid combination with TaskMemory.
-
-  TaskMemory:
-    Type: String
-    Default: "4096"
-    Description: Fargate task memory in MiB. Must be a valid combination with TaskCpu.
 
   EphemeralStorageGiB:
     Type: Number
@@ -517,8 +502,8 @@ Resources:
       Family: !Sub "${AWS::StackName}-runner"
       RequiresCompatibilities: [FARGATE]
       NetworkMode: awsvpc
-      Cpu: !Ref TaskCpu
-      Memory: !Ref TaskMemory
+      Cpu: "2048"
+      Memory: "8192"
       EphemeralStorage:
         SizeInGiB: !Ref EphemeralStorageGiB
       RuntimePlatform:
@@ -602,20 +587,36 @@ Resources:
           QUEUE_URL: !Ref JobQueue
           OWNER: !Ref GitHubOrg
           REPO: !Ref GitHubRepo
-          RUNNER_LABELS: !Join
-            - ","
-            - - self-hosted,linux
-              - !If [IsArm, arm64, x64]
-              - !Ref RunnerLabels
+          FLAVORS: !Ref Flavors
+          ARCH: !If [IsArm, arm64, x64]
       Code:
         ZipFile: |
           import hashlib, hmac, json, os, boto3
           E = os.environ
           sm, sqs = boto3.client("secretsmanager"), boto3.client("sqs")
           KEY = None
-          OURS = {x.strip().lower() for x in E["RUNNER_LABELS"].split(",")}
-          # Labels that mark a job as meant for us; "linux" or "x64" alone do not.
-          MARKERS = OURS - {"linux", "x64", "arm64"}
+          def load_flavors():
+              """Flavors by label. Bad entries are logged and left out."""
+              try:
+                  items = json.loads(E["FLAVORS"])
+                  assert isinstance(items, list)
+              except (ValueError, AssertionError):
+                  print("Flavors is not a JSON array, so no job can run")
+                  return {}
+              good = {}
+              for f in items:
+                  if isinstance(f, dict) and all(f.get(k) for k in ("label", "cpu", "memory", "image")):
+                      good[str(f["label"]).lower()] = f
+                  else:
+                      print("ignoring flavor, it needs label, cpu, memory and image:", f)
+              return good
+
+          FLAVORS = load_flavors()
+          BASE = {"self-hosted", "linux", E["ARCH"]}
+
+          def ours(labels):
+              named = labels & set(FLAVORS)
+              return len(named) == 1 and labels <= BASE | named
 
           def out(msg):
               print(msg)
@@ -641,8 +642,8 @@ Resources:
               if not repo.lower().startswith(want_repo.lower()) or (E["REPO"] and repo.lower() != want_repo.lower()):
                   return out("ignored repo " + repo)
               labels = {x.lower() for x in job.get("labels", [])}
-              if not labels & MARKERS or not labels <= OURS:
-                  return out("ignored labels")
+              if not ours(labels):
+                  return out("ignored job %s in %s: labels %s do not match one flavor" % (job["id"], repo, sorted(labels)))
               sqs.send_message(QueueUrl=E["QUEUE_URL"], MessageBody=json.dumps({"job_id": job["id"], "repo": repo}))
               out("queued job %s" % job["id"])
 
@@ -797,10 +798,20 @@ Resources:
                 Resource: !GetAtt JobQueue.Arn
               - Effect: Allow
                 Action: ecs:RunTask
-                Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-runner:*"
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-runner:*"
+                  # Task definitions scale-up registers for flavors with their own image.
+                  - !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-runner-flavor-*:*"
                 Condition:
                   ArnEquals:
                     ecs:cluster: !GetAtt Cluster.Arn
+              # Neither action supports resource-level permissions; the roles a
+              # registered task may use are limited by iam:PassRole below.
+              - Effect: Allow
+                Action:
+                  - ecs:DescribeTaskDefinition
+                  - ecs:RegisterTaskDefinition
+                Resource: "*"
               - Effect: Allow
                 Action: ecs:ListTasks
                 Resource: "*"
@@ -835,11 +846,8 @@ Resources:
           OWNER: !Ref GitHubOrg
           REPO: !Ref GitHubRepo
           RUNNER_GROUP_ID: !Ref RunnerGroupId
-          RUNNER_LABELS: !Join
-            - ","
-            - - self-hosted,linux
-              - !If [IsArm, arm64, x64]
-              - !Ref RunnerLabels
+          FLAVORS: !Ref Flavors
+          ARCH: !If [IsArm, arm64, x64]
           MAX_RUNNERS: !Ref MaxRunners
           QUEUE_URL: !Ref JobQueue
           CLUSTER: !Ref Cluster
@@ -857,6 +865,66 @@ Resources:
           E = os.environ
           ecs, sm, sqs = boto3.client("ecs"), boto3.client("secretsmanager"), boto3.client("sqs")
           PAT = None
+
+          def load_flavors():
+              """Flavors by label. Bad entries are logged and left out."""
+              try:
+                  items = json.loads(E["FLAVORS"])
+                  assert isinstance(items, list)
+              except (ValueError, AssertionError):
+                  print("Flavors is not a JSON array, so no job can run")
+                  return {}
+              good = {}
+              for f in items:
+                  if isinstance(f, dict) and all(f.get(k) for k in ("label", "cpu", "memory", "image")):
+                      good[str(f["label"]).lower()] = f
+                  else:
+                      print("ignoring flavor, it needs label, cpu, memory and image:", f)
+              return good
+
+          FLAVORS = load_flavors()
+
+          TASK_DEFINITIONS = {}
+
+          def task_definition(flavor):
+              """A copy of the stack's task definition with the flavor's image."""
+              base_arn = E["TASK_DEFINITION"]
+              image = flavor["image"]
+              name = "".join(c if c.isalnum() or c in "-_" else "-" for c in flavor["label"].lower())
+              if (name, image) in TASK_DEFINITIONS:
+                  return TASK_DEFINITIONS[name, image]
+              base = ecs.describe_task_definition(taskDefinition=base_arn)["taskDefinition"]
+              family = "%s-flavor-%s" % (base["family"], name)
+              try:
+                  old = ecs.describe_task_definition(taskDefinition=family)["taskDefinition"]
+              except ecs.exceptions.ClientException:
+                  old = None  # not registered yet
+              container = dict(base["containerDefinitions"][0], image=image,
+                               dockerLabels={"base-task-definition": base_arn})
+              have = old and old["containerDefinitions"][0]
+              if have and have["image"] == image and have.get("dockerLabels") == container["dockerLabels"]:
+                  arn = old["taskDefinitionArn"]
+              else:
+                  # New flavor, new image, or the stack changed its task definition.
+                  keep = ("taskRoleArn", "executionRoleArn", "networkMode", "requiresCompatibilities",
+                          "cpu", "memory", "ephemeralStorage", "runtimePlatform")
+                  arn = ecs.register_task_definition(
+                      family=family, containerDefinitions=[container],
+                      **{k: base[k] for k in keep if k in base})["taskDefinition"]["taskDefinitionArn"]
+              TASK_DEFINITIONS[name, image] = arn
+              return arn
+
+          def plan(job_labels):
+              """Runner labels, RunTask size overrides and flavor, or None."""
+              wanted = {x.lower() for x in job_labels}
+              for name, f in FLAVORS.items():
+                  if name in wanted:
+                      size = {"cpu": str(f["cpu"]), "memory": str(f["memory"])}
+                      if f.get("storage"):
+                          size["ephemeralStorage"] = {"sizeInGiB": int(f["storage"])}
+                      # Only its own label, so it cannot take another flavor's job.
+                      return ["self-hosted", "linux", E["ARCH"], f["label"]], size, f
+              return None
 
           def gh(method, path, body=None, ok=()):
               global PAT
@@ -905,20 +973,31 @@ Resources:
                   if running >= int(E["MAX_RUNNERS"]):
                       retry_soon(rec)
                       raise RuntimeError("at MAX_RUNNERS (%d), retry later" % running)
+                  planned = plan(job["labels"])
+                  if not planned:
+                      print("skip job", m["job_id"], "- no flavor matches", job["labels"])
+                      continue
+                  labels, size, flavor = planned
+                  # Before the runner is registered, so a failure leaves nothing behind.
+                  definition = task_definition(flavor)
                   base = "/repos/%s/%s" % (E["OWNER"], E["REPO"]) if E["REPO"] else "/orgs/" + E["OWNER"]
                   jit = gh("POST", base + "/actions/runners/generate-jitconfig", {
                       "name": "fargate-%s-%s" % (m["job_id"], context.aws_request_id[:8]),
                       "runner_group_id": int(E["RUNNER_GROUP_ID"]),
-                      "labels": [x.strip() for x in E["RUNNER_LABELS"].split(",")]})
-                  r = ecs.run_task(
-                      cluster=E["CLUSTER"], taskDefinition=E["TASK_DEFINITION"], count=1,
-                      startedBy="job-%s" % m["job_id"],
-                      capacityProviderStrategy=[{"capacityProvider": E["CAPACITY_PROVIDER"], "weight": 1}],
-                      networkConfiguration={"awsvpcConfiguration": {
-                          "subnets": E["SUBNETS"].split(","), "securityGroups": [E["SECURITY_GROUP"]],
-                          "assignPublicIp": E["ASSIGN_PUBLIC_IP"]}},
-                      overrides={"containerOverrides": [{"name": "runner", "environment": [
-                          {"name": "RUNNER_JIT_CONFIG", "value": jit["encoded_jit_config"]}]}]})
+                      "labels": labels})
+                  try:
+                      r = ecs.run_task(
+                          cluster=E["CLUSTER"], taskDefinition=definition, count=1,
+                          startedBy="job-%s" % m["job_id"],
+                          capacityProviderStrategy=[{"capacityProvider": E["CAPACITY_PROVIDER"], "weight": 1}],
+                          networkConfiguration={"awsvpcConfiguration": {
+                              "subnets": E["SUBNETS"].split(","), "securityGroups": [E["SECURITY_GROUP"]],
+                              "assignPublicIp": E["ASSIGN_PUBLIC_IP"]}},
+                          overrides=dict(size, containerOverrides=[{"name": "runner", "environment": [
+                              {"name": "RUNNER_JIT_CONFIG", "value": jit["encoded_jit_config"]}]}]))
+                  except Exception:
+                      gh("DELETE", base + "/actions/runners/%s" % jit["runner"]["id"], ok=(404,))
+                      raise
                   if r["failures"]:
                       # Usually the account's Fargate vCPU quota. Remove the runner
                       # registration that will never connect, and try again soon.
@@ -951,12 +1030,6 @@ Outputs:
     Condition: UseDefaultImage
     Description: ECR repository to push the runner image to (tag latest).
     Value: !GetAtt RunnerRepository.RepositoryUri
-
-  RunsOn:
-    Description: Value to use for runs-on in workflows.
-    Value: !Sub
-      - "[self-hosted, linux, ${Arch}, ${RunnerLabels}]"
-      - Arch: !If [IsArm, arm64, x64]
 
   ClusterName:
     Description: ECS cluster the runner tasks run in.
