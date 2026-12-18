@@ -50,10 +50,12 @@ RUN set -eux; \
     curl -fsSL "https://github.com/actions/runner/releases/download/v${version}/actions-runner-linux-${arch}-${version}.tar.gz" | tar xz; \
     sudo ./bin/installdependencies.sh
 
-COPY --chown=runner:runner entrypoint.sh /home/runner/entrypoint.sh
-RUN chmod +x /home/runner/entrypoint.sh
+# The supervisor runs as root and starts each runner as "runner". It lives
+# outside the home directory, which it resets between jobs.
+USER root
+COPY --chmod=755 entrypoint.sh /usr/local/bin/entrypoint.sh
 
-ENTRYPOINT ["/home/runner/entrypoint.sh"]
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 
 # Adds Node.js and Playwright's Chromium, for browser tests. Jobs here cannot use
 # "container:", so this takes the place of mcr.microsoft.com/playwright.
@@ -70,7 +72,6 @@ RUN set -eux; \
     npx -y "playwright@${PLAYWRIGHT_VERSION:?}" install --with-deps chromium; \
     chown -R runner:runner "$PLAYWRIGHT_BROWSERS_PATH"; \
     rm -rf /root/.npm /var/lib/apt/lists/*
-USER runner
 
 # The plain runner stays the image built when no --target is given.
 FROM base

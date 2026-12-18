@@ -29,6 +29,7 @@ Metadata:
           default: Scaling
         Parameters:
           - MaxRunners
+          - ReuseIdleSeconds
       - Label:
           default: Network
         Parameters:
@@ -56,6 +57,8 @@ Metadata:
         default: Use Fargate Spot
       MaxRunners:
         default: Maximum concurrent runners
+      ReuseIdleSeconds:
+        default: Keep reusable runners for (seconds, 0 = off)
       NatMode:
         default: Outbound internet for runners
       CreateInterfaceEndpoints:
@@ -110,7 +113,8 @@ Parameters:
       Each flavor needs label, cpu (units), memory (MiB) and image (same CPU
       architecture); storage (GiB) is optional. cpu and memory must be a valid
       Fargate combination. A job runs only if its runs-on names one flavor label;
-      the webhook Lambda logs the jobs it ignores.
+      the webhook Lambda logs the jobs it ignores. "reuse": true lets a task run
+      more jobs, when ReuseIdleSeconds is set.
 
   ContainerImage:
     Type: String
@@ -155,6 +159,17 @@ Parameters:
     Description: >-
       Optional IAM managed policy ARN attached to the task role, i.e. the AWS
       permissions your workflow jobs get (the role has none by default).
+
+  ReuseIdleSeconds:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    MaxValue: 900
+    Description: >-
+      0 = every task runs one job. Otherwise a task of a flavor with
+      "reuse": true cleans up after its job and waits this long for another, and
+      any runner that never gets a job is removed. Needs an image from the same
+      release as this template. Only for trusted workflows.
 
   MaxRunners:
     Type: Number
@@ -205,6 +220,7 @@ Conditions:
   UseNat: !Equals [!Ref NatMode, SingleNat]
   UseEndpoints: !Equals [!Ref CreateInterfaceEndpoints, "true"]
   HasRunnerPolicy: !Not [!Equals [!Ref RunnerManagedPolicyArn, ""]]
+  ReuseEnabled: !Not [!Equals [!Ref ReuseIdleSeconds, "0"]]
 
 Resources:
   # =========================================================================
@@ -495,6 +511,18 @@ Resources:
             Principal: { Service: ecs-tasks.amazonaws.com }
             Action: sts:AssumeRole
       ManagedPolicyArns: !If [HasRunnerPolicy, [!Ref RunnerManagedPolicyArn], !Ref "AWS::NoValue"]
+      # The runner supervisor asks the reuse Lambda for registrations. Job steps
+      # share this role, so that Lambda checks every request.
+      Policies: !If
+        - ReuseEnabled
+        - - PolicyName: reuse
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: lambda:InvokeFunction
+                  Resource: !GetAtt ReuseFunction.Arn
+        - !Ref AWS::NoValue
 
   TaskDefinition:
     Type: AWS::ECS::TaskDefinition
@@ -758,6 +786,125 @@ Resources:
           ThrottlingRateLimit: 100
 
   # =========================================================================
+  # Reuse handler (runner supervisor -> Lambda), only with ReuseIdleSeconds
+  # =========================================================================
+  ReuseLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: ReuseEnabled
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-reuse"
+      RetentionInDays: !Ref LogRetentionDays
+
+  ReuseRole:
+    Type: AWS::IAM::Role
+    Condition: ReuseEnabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: reuse
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: logs:CreateLogStream
+                Resource: !GetAtt ReuseLogGroup.Arn
+              - Effect: Allow
+                Action: logs:PutLogEvents
+                Resource: !Sub "${ReuseLogGroup.Arn}:*"
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref PatSecret
+
+  ReuseFunction:
+    Type: AWS::Lambda::Function
+    Condition: ReuseEnabled
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-reuse"
+      Description: Removes idle runners and registers the next runner for a reused task.
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Timeout: 30
+      MemorySize: 128
+      Role: !GetAtt ReuseRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ReuseLogGroup
+      Environment:
+        Variables:
+          PAT_SECRET_ARN: !Ref PatSecret
+          OWNER: !Ref GitHubOrg
+          REPO: !Ref GitHubRepo
+          RUNNER_GROUP_ID: !Ref RunnerGroupId
+          FLAVORS: !Ref Flavors
+          ARCH: !If [IsArm, arm64, x64]
+      Code:
+        ZipFile: |
+          import json, os, re, urllib.error, urllib.request, boto3
+          E = os.environ
+          sm = boto3.client("secretsmanager")
+          PAT = None
+          try:
+              REUSABLE = {str(f["label"]).lower(): f for f in json.loads(E["FLAVORS"])
+                          if isinstance(f, dict) and f.get("label") and f.get("reuse") is True}
+          except (ValueError, TypeError):
+              REUSABLE = {}
+
+          def gh(method, path, body=None, ok=()):
+              global PAT
+              PAT = PAT or sm.get_secret_value(SecretId=E["PAT_SECRET_ARN"])["SecretString"]
+              req = urllib.request.Request(
+                  "https://api.github.com" + path, method=method,
+                  data=json.dumps(body).encode() if body else None,
+                  headers={"Authorization": "Bearer " + PAT, "User-Agent": "fargate-runner",
+                           "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+              try:
+                  with urllib.request.urlopen(req, timeout=10) as r:
+                      data = r.read()
+                      return json.loads(data) if data else None
+              except urllib.error.HTTPError as e:
+                  if e.code in ok:
+                      return None
+                  raise RuntimeError("GitHub %s %s -> %s %s" % (method, path, e.code, e.read()[:300]))
+
+          def handler(event, context):
+              base = "/repos/%s/%s" % (E["OWNER"], E["REPO"]) if E["REPO"] else "/orgs/" + E["OWNER"]
+              runner = "%s/actions/runners/%d" % (base, int(event["runner_id"]))
+              found = gh("GET", runner, ok=(404,))
+              if event["action"] == "retire":
+                  # Deleting is what makes giving up safe: once GitHub agrees, no
+                  # job can be assigned; if one just was, it answers 422.
+                  if found:
+                      if not found["name"].startswith("fargate-"):
+                          return {"retired": False}
+                      try:
+                          gh("DELETE", runner, ok=(404,))
+                      except RuntimeError as e:
+                          if " -> 422 " not in str(e):
+                              raise
+                          print("runner", found["name"], "is busy, kept")
+                          return {"retired": False}
+                      print("removed idle runner", found["name"])
+                  return {"retired": True}
+              flavor = REUSABLE.get(str(event.get("flavor")).lower())
+              task, n = str(event.get("task")), int(event.get("n", 0))
+              if event["action"] != "next" or not flavor or not 1 < n <= 20 or not re.fullmatch("[A-Za-z0-9-]{1,40}", task):
+                  print("refused", event)
+                  return {"refused": "bad request"}
+              if found:
+                  return {"refused": "the previous runner is still registered"}
+              name = "fargate-reuse-%s-%d" % (task, n)
+              jit = gh("POST", base + "/actions/runners/generate-jitconfig", {
+                  "name": name, "runner_group_id": int(E["RUNNER_GROUP_ID"]),
+                  "labels": ["self-hosted", "linux", E["ARCH"], flavor["label"]]})
+              print("registered", name, "for", flavor["label"])
+              return {"jit": jit["encoded_jit_config"], "runner_id": jit["runner"]["id"]}
+
+  # =========================================================================
   # Scale-up handler (SQS -> Lambda -> JIT config -> Fargate RunTask)
   # =========================================================================
   ScaleUpLogGroup:
@@ -849,6 +996,8 @@ Resources:
           FLAVORS: !Ref Flavors
           ARCH: !If [IsArm, arm64, x64]
           MAX_RUNNERS: !Ref MaxRunners
+          REUSE_IDLE_SECONDS: !Ref ReuseIdleSeconds
+          REUSE_FUNCTION: !If [ReuseEnabled, !Ref ReuseFunction, ""]
           QUEUE_URL: !Ref JobQueue
           CLUSTER: !Ref Cluster
           TASK_DEFINITION: !Ref TaskDefinition
@@ -947,7 +1096,20 @@ Resources:
               sqs.change_message_visibility(
                   QueueUrl=E["QUEUE_URL"], ReceiptHandle=rec["receiptHandle"], VisibilityTimeout=seconds)
 
+          def spare_runner(base, label):
+              """Is a reused runner of this flavor online and waiting?"""
+              page = 1
+              while True:
+                  found = gh("GET", base + "/actions/runners?per_page=100&page=%d" % page)["runners"]
+                  if any(r["status"] == "online" and not r["busy"] and r["name"].startswith("fargate-reuse-")
+                         and label in [x["name"].lower() for x in r["labels"]] for r in found):
+                      return True
+                  if len(found) < 100:
+                      return False
+                  page += 1
+
           def handler(event, context):
+              waiting = []  # messages to look at again shortly
               for rec in event["Records"]:
                   m = json.loads(rec["body"])
                   job = gh("GET", "/repos/%s/actions/jobs/%s" % (m["repo"], m["job_id"]), ok=(404,))
@@ -968,23 +1130,42 @@ Resources:
                   if job["status"] == "completed" and not job.get("runner_id"):
                       print("skip job", m["job_id"])
                       continue
-                  running = sum(len(p["taskArns"]) for p in ecs.get_paginator("list_tasks").paginate(
-                      cluster=E["CLUSTER"], desiredStatus="RUNNING"))
-                  if running >= int(E["MAX_RUNNERS"]):
-                      retry_soon(rec)
-                      raise RuntimeError("at MAX_RUNNERS (%d), retry later" % running)
+                  # A reused runner is spare capacity: a job it took needs no new one.
+                  if (job.get("runner_name") or "").startswith("fargate-reuse-"):
+                      print("job", m["job_id"], "ran on a reused runner")
+                      continue
                   planned = plan(job["labels"])
                   if not planned:
                       print("skip job", m["job_id"], "- no flavor matches", job["labels"])
                       continue
                   labels, size, flavor = planned
+                  base = "/repos/%s/%s" % (E["OWNER"], E["REPO"]) if E["REPO"] else "/orgs/" + E["OWNER"]
+                  reuse = bool(E["REUSE_FUNCTION"]) and flavor.get("reuse") is True
+                  # Give an idle reused runner one chance to take the job. It is only
+                  # a delay: if the job is still queued next time, a task is started,
+                  # so a runner that expires meanwhile cannot strand the job.
+                  if (reuse and int(rec["attributes"]["ApproximateReceiveCount"]) == 1
+                          and spare_runner(base, flavor["label"].lower())):
+                      print("job", m["job_id"], "- idle runner available, checking again")
+                      retry_soon(rec, 20)
+                      waiting.append({"itemIdentifier": rec["messageId"]})
+                      continue
+                  running = sum(len(p["taskArns"]) for p in ecs.get_paginator("list_tasks").paginate(
+                      cluster=E["CLUSTER"], desiredStatus="RUNNING"))
+                  if running >= int(E["MAX_RUNNERS"]):
+                      retry_soon(rec)
+                      raise RuntimeError("at MAX_RUNNERS (%d), retry later" % running)
                   # Before the runner is registered, so a failure leaves nothing behind.
                   definition = task_definition(flavor)
-                  base = "/repos/%s/%s" % (E["OWNER"], E["REPO"]) if E["REPO"] else "/orgs/" + E["OWNER"]
                   jit = gh("POST", base + "/actions/runners/generate-jitconfig", {
                       "name": "fargate-%s-%s" % (m["job_id"], context.aws_request_id[:8]),
                       "runner_group_id": int(E["RUNNER_GROUP_ID"]),
                       "labels": labels})
+                  env = {"RUNNER_JIT_CONFIG": jit["encoded_jit_config"]}
+                  if E["REUSE_FUNCTION"]:
+                      env.update(RUNNER_ID=jit["runner"]["id"], FLAVOR=flavor["label"],
+                                 REUSE="true" if reuse else "false", REUSE_FUNCTION=E["REUSE_FUNCTION"],
+                                 REUSE_IDLE_SECONDS=E["REUSE_IDLE_SECONDS"])
                   try:
                       r = ecs.run_task(
                           cluster=E["CLUSTER"], taskDefinition=definition, count=1,
@@ -994,7 +1175,7 @@ Resources:
                               "subnets": E["SUBNETS"].split(","), "securityGroups": [E["SECURITY_GROUP"]],
                               "assignPublicIp": E["ASSIGN_PUBLIC_IP"]}},
                           overrides=dict(size, containerOverrides=[{"name": "runner", "environment": [
-                              {"name": "RUNNER_JIT_CONFIG", "value": jit["encoded_jit_config"]}]}]))
+                              {"name": k, "value": str(v)} for k, v in env.items()]}]))
                   except Exception:
                       gh("DELETE", base + "/actions/runners/%s" % jit["runner"]["id"], ok=(404,))
                       raise
@@ -1005,6 +1186,7 @@ Resources:
                       retry_soon(rec)
                       raise RuntimeError("run_task failed: %s" % r["failures"])
                   print("started", r["tasks"][0]["taskArn"], "for job", m["job_id"])
+              return {"batchItemFailures": waiting}
 
   ScaleUpEventSourceMapping:
     Type: AWS::Lambda::EventSourceMapping
@@ -1012,6 +1194,8 @@ Resources:
       FunctionName: !Ref ScaleUpFunction
       EventSourceArn: !GetAtt JobQueue.Arn
       BatchSize: 1
+      # Lets a delayed job go back to the queue without counting as an error.
+      FunctionResponseTypes: [ReportBatchItemFailures]
       Enabled: true
 
 # ---------------------------------------------------------------------------

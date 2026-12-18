@@ -1177,6 +1177,27 @@ runner the stack can start, picked by `runs-on`:
   missing a field, invalid JSON, or a size Fargate does not allow. A moving tag such as `:latest` is pulled again for
   every task.
 
+### Reusing runners
+
+By default every job gets a new task. To skip the start-up time, set
+`ReuseIdleSeconds` (try `30` to `60`) and add `"reuse": true` to a flavor.
+
+- After a job the task stops all other processes, resets the home and temporary
+  directories and registers a fresh one-job runner. `~/.npm` and the tool cache
+  are kept.
+- The task exits instead if the job changed the system (`apt install`, edits
+  under `/etc`, `/usr` or `/opt`), after 20 jobs or an hour, or when no job
+  arrives in time.
+- With reuse on, a runner of any flavor that never gets a job is removed after
+  5 minutes. The reuse Lambda deletes it on GitHub first, which GitHub refuses
+  if a job has just been assigned.
+- Scale-up gives an idle reused runner 20 seconds to take a new job, then starts
+  a task if the job is still queued.
+- **Not a security boundary.** Jobs can use `sudo`, so a hostile job can defeat
+  the clean-up and reach later jobs, from any repository the runners serve. Use
+  reuse only where you trust every workflow.
+- Needs a runner image from the same release as the template.
+
 Notes and limits:
 
 - **Bursts are buffered, not dropped.** API Gateway writes every delivery to
