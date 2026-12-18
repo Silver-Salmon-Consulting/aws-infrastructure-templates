@@ -1111,16 +1111,16 @@ aws cloudformation deploy \
   --template-file github/runner/github-actions-fargate-runner.yaml \
   --stack-name gha-fargate-runner --capabilities CAPABILITY_IAM \
   --parameter-overrides GitHubOrg=my-org GitHubRepo=my-repo \
-      GitHubPat=<token> 'Flavors=[{"label":"silversalmon-gh-generic","cpu":2048,"memory":8192,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest"}]'
+      GitHubPat=<token> 'Flavors=[{"label":"silversalmon-gh-generic","cpu":2048,"memory":8192,"image":"ghcr.io/silver-salmon-consulting/runner-gha:latest"}]'
 
 # 2. Runner image: either deploy with the published one, built by the
 #    "Build runner image" workflow (no Docker or ECR needed):
-#      ContainerImage=ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest
+#      ContainerImage=ghcr.io/silver-salmon-consulting/runner-gha:latest
 #    A pull request that changes the image publishes it as :pr<number>
 #    instead, for trying changes before merging.
 #    For a fixed version, push a git tag such as v1.2.0 from main; it publishes
 #    ...:v1.2.0, built with the actions/runner release current at that moment.
-#    For browser tests, gha-fargate-runner-chromium has the same tags and adds
+#    For browser tests, runner-gha-chromium has the same tags and adds
 #    Node.js and Playwright's Chromium.
 #    or build your own and push it (outputs: RunnerRepositoryUri):
 cd github/runner/image
@@ -1158,7 +1158,7 @@ The `Flavors` parameter is required. It is a one-line JSON array of every
 runner the stack can start, picked by `runs-on`:
 
 ```json
-[{"label":"silversalmon-gh-small","cpu":1024,"memory":4096,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest"},{"label":"silversalmon-gh-medium","cpu":2048,"memory":8192,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest"},{"label":"silversalmon-gh-large","cpu":4096,"memory":16384,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest","storage":60}]
+[{"label":"silversalmon-gh-small","cpu":1024,"memory":4096,"image":"ghcr.io/silver-salmon-consulting/runner-gha:latest"},{"label":"silversalmon-gh-medium","cpu":2048,"memory":8192,"image":"ghcr.io/silver-salmon-consulting/runner-gha:latest"},{"label":"silversalmon-gh-large","cpu":4096,"memory":16384,"image":"ghcr.io/silver-salmon-consulting/runner-gha:latest","storage":60}]
 ```
 
 - A job names one flavor label, for example `runs-on: silversalmon-gh-large`.
