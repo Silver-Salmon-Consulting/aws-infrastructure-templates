@@ -17,6 +17,13 @@
 # sudo, so the clean-up guards against leftovers, not against a hostile job.
 set -uo pipefail
 
+# This comes first: the script restarts itself here.
+# Hard ceiling so a task that never receives a job cannot run (and bill) forever.
+if [ "${SUPERVISED:-}" != 1 ]; then
+  export SUPERVISED=1
+  exec timeout --foreground --kill-after=30 "${RUNNER_MAX_SECONDS:-21600}" "$0" "$@"
+fi
+
 : "${RUNNER_JIT_CONFIG:?RUNNER_JIT_CONFIG is required}"
 
 RUNNER_HOME=/home/runner
@@ -173,9 +180,4 @@ main() {
   exit 0
 }
 
-# Hard ceiling so a task that never receives a job cannot run (and bill) forever.
-if [ "${SUPERVISED:-}" != 1 ]; then
-  export SUPERVISED=1
-  exec timeout --foreground --kill-after=30 "${RUNNER_MAX_SECONDS:-21600}" "$0" "$@"
-fi
 main
