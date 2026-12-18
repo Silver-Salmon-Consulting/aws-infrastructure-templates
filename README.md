@@ -1163,13 +1163,15 @@ One stack can offer several runner sizes, picked by `runs-on`. Set the
 - Jobs that name a `RunnerLabels` label still run, at `TaskCpu` /
   `TaskMemory`. Keep those labels different from the flavor labels. With
   flavors set, a job with only `runs-on: self-hosted` is ignored.
-- All flavors use the same `ContainerImage`, and share `MaxRunners` and the
-  account's Fargate vCPU quota.
+- A flavor uses `ContainerImage` unless it sets its own `"image"`, for example
+  `{"label":"silversalmon-gh-large","cpu":4096,"memory":16384,"image":"ghcr.io/my-org/runner:large"}`.
+  Scale-up registers a copy of the task definition for that image the first
+  time it is needed. The image must match `CpuArchitecture` and be public or
+  in this account's ECR. These copies stay after the stack is deleted.
+- Flavors share `MaxRunners` and the account's Fargate vCPU quota.
 - Invalid JSON, or a size Fargate does not allow, stops jobs from starting;
-  check the Lambda logs.
-
-For a different image, deploy a second stack with its own stack name,
-`RunnerLabels`, `ContainerImage` and webhook.
+  check the Lambda logs. A moving tag such as `:latest` is pulled again for
+  every task.
 
 Notes and limits:
 

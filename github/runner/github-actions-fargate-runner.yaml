@@ -125,12 +125,14 @@ Parameters:
     AllowedPattern: "^$|^\\[.*\\]$"
     ConstraintDescription: Must be blank or a JSON array on one line.
     Description: >-
-      Optional runner sizes picked by label, as a one-line JSON array, for
+      Optional runner flavors picked by label, as a one-line JSON array, for
       example [{"label":"my-small","cpu":1024,"memory":4096},
       {"label":"my-large","cpu":4096,"memory":16384,"storage":60}]. A job whose
       runs-on names a flavor label gets a task of that size (cpu in units,
       memory in MiB, optional storage in GiB; they must be a valid Fargate
-      combination). Jobs that name only RunnerLabels use TaskCpu and TaskMemory.
+      combination). A flavor may also set "image" to run a different container
+      image (same CPU architecture); without it, ContainerImage is used. Jobs
+      that name only RunnerLabels use TaskCpu, TaskMemory and ContainerImage.
 
   ContainerImage:
     Type: String
@@ -827,10 +829,20 @@ Resources:
                 Resource: !GetAtt JobQueue.Arn
               - Effect: Allow
                 Action: ecs:RunTask
-                Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-runner:*"
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-runner:*"
+                  # Task definitions scale-up registers for flavors with their own image.
+                  - !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-runner-flavor-*:*"
                 Condition:
                   ArnEquals:
                     ecs:cluster: !GetAtt Cluster.Arn
+              # Neither action supports resource-level permissions; the roles a
+              # registered task may use are limited by iam:PassRole below.
+              - Effect: Allow
+                Action:
+                  - ecs:DescribeTaskDefinition
+                  - ecs:RegisterTaskDefinition
+                Resource: "*"
               - Effect: Allow
                 Action: ecs:ListTasks
                 Resource: "*"
@@ -891,8 +903,39 @@ Resources:
           PAT = None
           FLAVORS = {f["label"].lower(): f for f in json.loads(E["FLAVORS"] or "[]")}
 
+          TASK_DEFINITIONS = {}
+
+          def task_definition(flavor):
+              """The stack's task definition, or a copy of it with the flavor's image."""
+              base_arn, image = E["TASK_DEFINITION"], (flavor or {}).get("image")
+              if not image:
+                  return base_arn
+              name = "".join(c if c.isalnum() or c in "-_" else "-" for c in flavor["label"].lower())
+              if (name, image) in TASK_DEFINITIONS:
+                  return TASK_DEFINITIONS[name, image]
+              base = ecs.describe_task_definition(taskDefinition=base_arn)["taskDefinition"]
+              family = "%s-flavor-%s" % (base["family"], name)
+              try:
+                  old = ecs.describe_task_definition(taskDefinition=family)["taskDefinition"]
+              except ecs.exceptions.ClientException:
+                  old = None  # not registered yet
+              container = dict(base["containerDefinitions"][0], image=image,
+                               dockerLabels={"base-task-definition": base_arn})
+              have = old and old["containerDefinitions"][0]
+              if have and have["image"] == image and have.get("dockerLabels") == container["dockerLabels"]:
+                  arn = old["taskDefinitionArn"]
+              else:
+                  # New flavor, new image, or the stack changed its task definition.
+                  keep = ("taskRoleArn", "executionRoleArn", "networkMode", "requiresCompatibilities",
+                          "cpu", "memory", "ephemeralStorage", "runtimePlatform")
+                  arn = ecs.register_task_definition(
+                      family=family, containerDefinitions=[container],
+                      **{k: base[k] for k in keep if k in base})["taskDefinition"]["taskDefinitionArn"]
+              TASK_DEFINITIONS[name, image] = arn
+              return arn
+
           def plan(job_labels):
-              """Labels to register the runner with, and RunTask size overrides."""
+              """Runner labels, RunTask size overrides and task definition for a job."""
               wanted = {x.lower() for x in job_labels}
               for name, f in FLAVORS.items():
                   if name in wanted:
@@ -900,9 +943,9 @@ Resources:
                       if f.get("storage"):
                           size["ephemeralStorage"] = {"sizeInGiB": int(f["storage"])}
                       # Only its own label, so it cannot take another flavor's job.
-                      return ["self-hosted", "linux", E["ARCH"], f["label"]], size
+                      return ["self-hosted", "linux", E["ARCH"], f["label"]], size, f
               return [x.strip() for x in E["RUNNER_LABELS"].split(",")
-                      if x.strip().lower() not in FLAVORS], {}
+                      if x.strip().lower() not in FLAVORS], {}, None
 
           def gh(method, path, body=None, ok=()):
               global PAT
@@ -951,14 +994,16 @@ Resources:
                   if running >= int(E["MAX_RUNNERS"]):
                       retry_soon(rec)
                       raise RuntimeError("at MAX_RUNNERS (%d), retry later" % running)
-                  labels, size = plan(job["labels"])
+                  labels, size, flavor = plan(job["labels"])
+                  # Before the runner is registered, so a failure leaves nothing behind.
+                  definition = task_definition(flavor)
                   base = "/repos/%s/%s" % (E["OWNER"], E["REPO"]) if E["REPO"] else "/orgs/" + E["OWNER"]
                   jit = gh("POST", base + "/actions/runners/generate-jitconfig", {
                       "name": "fargate-%s-%s" % (m["job_id"], context.aws_request_id[:8]),
                       "runner_group_id": int(E["RUNNER_GROUP_ID"]),
                       "labels": labels})
                   r = ecs.run_task(
-                      cluster=E["CLUSTER"], taskDefinition=E["TASK_DEFINITION"], count=1,
+                      cluster=E["CLUSTER"], taskDefinition=definition, count=1,
                       startedBy="job-%s" % m["job_id"],
                       capacityProviderStrategy=[{"capacityProvider": E["CAPACITY_PROVIDER"], "weight": 1}],
                       networkConfiguration={"awsvpcConfiguration": {
