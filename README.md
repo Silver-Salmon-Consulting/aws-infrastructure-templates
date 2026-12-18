@@ -1120,8 +1120,8 @@ aws cloudformation deploy \
 #    instead, for trying changes before merging.
 #    For a fixed version, push a git tag such as v1.2.0 from main; it publishes
 #    ...:v1.2.0, built with the actions/runner release current at that moment.
-#    Each tag also has a "-playwright" image (...:latest-playwright) with
-#    Node.js and Playwright's Chromium, for browser tests.
+#    For browser tests, gha-fargate-runner-chromium has the same tags and adds
+#    Node.js and Playwright's Chromium.
 #    or build your own and push it (outputs: RunnerRepositoryUri):
 cd github/runner/image
 aws ecr get-login-password | docker login --username AWS --password-stdin <repo-uri-host>

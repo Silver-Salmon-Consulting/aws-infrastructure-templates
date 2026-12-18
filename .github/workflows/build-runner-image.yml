@@ -5,8 +5,8 @@ name: Build runner image
 #   pull request       pr<number>
 #   push to main       latest and the runner version
 #   git tag such as v1.2.0, that same tag
-# The Playwright image is published under each of those with "-playwright"
-# added. Other branch pushes build nothing. Pull requests from forks only build.
+# A second image with Playwright's Chromium, "gha-fargate-runner-chromium", is
+# published under the same tags. Other branch pushes build nothing. Pull requests from forks only build.
 # The weekly run on main picks up new actions/runner releases, which GitHub
 # requires runners to keep up with.
 on:
@@ -65,8 +65,8 @@ jobs:
             echo "tags<<EOF"
             printf "$image:%s\n" "${tags[@]}"
             echo EOF
-            echo "playwright_tags<<EOF"
-            printf "$image:%s-playwright\n" "${tags[@]}"
+            echo "chromium_tags<<EOF"
+            printf "$image-chromium:%s\n" "${tags[@]}"
             echo EOF
           } >> "$GITHUB_OUTPUT"
 
@@ -97,5 +97,5 @@ jobs:
           platforms: linux/amd64,linux/arm64
           build-args: RUNNER_VERSION=${{ steps.meta.outputs.version }}
           push: ${{ env.PUBLISH }}
-          tags: ${{ steps.meta.outputs.playwright_tags }}
+          tags: ${{ steps.meta.outputs.chromium_tags }}
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
