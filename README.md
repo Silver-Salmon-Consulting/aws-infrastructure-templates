@@ -1122,7 +1122,9 @@ aws cloudformation deploy \
 #    ...:v1.2.0. What goes into the images is pinned in image/versions.env; the
 #    "Update runner image versions" workflow opens a pull request to raise them.
 #    For browser tests, runner-gha-chromium has the same tags and adds
-#    Node.js and Playwright's Chromium.
+#    Node.js and Playwright's Chromium. For jobs that send Claude a prompt,
+#    runner-gha-claude adds Node.js and the Claude Code CLI; the job passes
+#    ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN from a GitHub secret.
 #    or build your own and push it (outputs: RunnerRepositoryUri):
 cd github/runner/image
 aws ecr get-login-password | docker login --username AWS --password-stdin <repo-uri-host>

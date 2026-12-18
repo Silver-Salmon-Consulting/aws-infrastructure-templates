@@ -6,7 +6,8 @@
 # Every version comes from versions.env, so none has a default here.
 #
 # The image architecture must match the stack's CpuArchitecture parameter.
-# Add --target playwright for the image with Chromium.
+# Add --target playwright for the image with Chromium, or --target claude for
+# the one with the Claude Code CLI.
 ARG UBUNTU_VERSION
 ARG NODE_VERSION
 FROM node:${NODE_VERSION}-bookworm-slim AS node
@@ -72,6 +73,21 @@ RUN set -eux; \
     npx -y "playwright@${PLAYWRIGHT_VERSION:?}" install --with-deps chromium; \
     chown -R runner:runner "$PLAYWRIGHT_BROWSERS_PATH"; \
     rm -rf /root/.npm /var/lib/apt/lists/*
+
+# Adds Node.js and the Claude Code CLI, for jobs that send Claude a prompt. The
+# job supplies the credentials; none are built in.
+FROM base AS claude
+ARG CLAUDE_CODE_VERSION
+# The version stays the one built into the image.
+ENV DISABLE_AUTOUPDATER=1
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN set -eux; \
+    ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
+    npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION:?}"; \
+    claude --version; \
+    rm -rf /root/.npm /root/.claude /root/.claude.json
 
 # The plain runner stays the image built when no --target is given.
 FROM base

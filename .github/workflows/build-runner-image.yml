@@ -5,8 +5,8 @@ name: Build runner image
 #   pull request       pr<number>
 #   push to main       latest and the runner version
 #   git tag such as v1.2.0, that same tag
-# A second image with Playwright's Chromium, "runner-gha-chromium", is
-# published under the same tags. Other branch pushes build nothing. Pull requests from forks only build.
+# Two more images are published under the same tags: "runner-gha-chromium" with
+# Playwright's Chromium, and "runner-gha-claude" with the Claude Code CLI. Other branch pushes build nothing. Pull requests from forks only build.
 # Versions come from github/runner/image/versions.env. The weekly run on main
 # rebuilds with them to pick up operating system patches.
 on:
@@ -69,6 +69,9 @@ jobs:
             echo "chromium_tags<<EOF"
             printf "$image-chromium:%s\n" "${tags[@]}"
             echo EOF
+            echo "claude_tags<<EOF"
+            printf "$image-claude:%s\n" "${tags[@]}"
+            echo EOF
           } >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@v3
@@ -114,4 +117,14 @@ jobs:
           build-args: ${{ steps.meta.outputs.build_args }}
           push: ${{ env.PUBLISH }}
           tags: ${{ steps.meta.outputs.chromium_tags }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: github/runner/image
+          target: claude
+          platforms: linux/amd64,linux/arm64
+          build-args: ${{ steps.meta.outputs.build_args }}
+          push: ${{ env.PUBLISH }}
+          tags: ${{ steps.meta.outputs.claude_tags }}
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
