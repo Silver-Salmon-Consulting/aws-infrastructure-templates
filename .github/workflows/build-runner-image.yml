@@ -16,6 +16,7 @@ on:
     tags: ["v*"]
     paths: &paths
       - github/runner/image/**
+      - github/runner/tests/**
       - .github/workflows/build-runner-image.yml
   pull_request:
     paths: *paths
@@ -79,6 +80,21 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+
+      # Nothing is published unless the runner supervisor behaves in the image.
+      - uses: docker/build-push-action@v6
+        with:
+          context: github/runner/image
+          target: base
+          platforms: linux/amd64
+          build-args: ${{ steps.meta.outputs.build_args }}
+          load: true
+          tags: runner-test
+
+      - name: Test the runner supervisor
+        run: |
+          # setup-buildx builds in its own container; this build must see the loaded image.
+          DOCKER_BUILDKIT=1 BUILDX_BUILDER=default bash github/runner/tests/entrypoint-test.sh runner-test
 
       - uses: docker/build-push-action@v6
         with:
