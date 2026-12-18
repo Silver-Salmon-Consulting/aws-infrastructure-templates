@@ -90,8 +90,9 @@ clean_up() {
   # Every process but this script and PID 1, including root processes.
   kill -KILL -- -1 2>/dev/null
   sleep 1
-  changed="$(find / -maxdepth 1 -path / -cnewer "$STATE/marker" -print 2>/dev/null
-    find /home -maxdepth 1 ! -path "$RUNNER_HOME" -cnewer "$STATE/marker" -print 2>/dev/null
+  # For / and /home compare what is in them: on a container file system, writing
+  # deeper down can change their timestamps.
+  changed="$(diff <(ls -A / /home) "$STATE/listing"
     for path in "${WATCHED[@]}"; do
       [ -e "$path" ] && find "$path" -xdev -cnewer "$STATE/marker" -print -quit
     done)"
@@ -164,6 +165,7 @@ main() {
   local job=1 idle="$FIRST_IDLE_SECONDS"
   while :; do
     : >"$STATE/marker"
+    ls -A / /home >"$STATE/listing"
     start_runner
     wait_for_runner "$idle" || break
     [ "$REUSE" = true ] || break

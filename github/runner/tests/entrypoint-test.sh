@@ -69,7 +69,9 @@ run() {
   status=0
   timeout 120 docker run --rm -v "$report:/report" -e SCENARIO="$scenario" \
     -e RUNNER_JIT_CONFIG=first "$@" runner-supervisor-test >"$report/output" 2>&1 || status=$?
-  touch "$report/log" "$report/asks"
+  # Files the container made belong to its users, so only create missing ones.
+  [ -e "$report/log" ] || : >"$report/log"
+  [ -e "$report/asks" ] || : >"$report/asks"
 }
 
 check() {
