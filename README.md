@@ -1116,10 +1116,12 @@ aws cloudformation deploy \
 # 2. Runner image: either deploy with the published one, built by the
 #    "Build runner image" workflow (no Docker or ECR needed):
 #      ContainerImage=ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest
-#    Branches that change the image publish it under the branch name instead
-#    of latest (feature/x -> :feature-x), for trying changes before merging.
+#    A pull request that changes the image publishes it as :pr<number>
+#    instead, for trying changes before merging.
 #    For a fixed version, push a git tag such as v1.2.0 from main; it publishes
 #    ...:v1.2.0, built with the actions/runner release current at that moment.
+#    For browser tests, gha-fargate-runner-chromium has the same tags and adds
+#    Node.js and Playwright's Chromium.
 #    or build your own and push it (outputs: RunnerRepositoryUri):
 cd github/runner/image
 aws ecr get-login-password | docker login --username AWS --password-stdin <repo-uri-host>

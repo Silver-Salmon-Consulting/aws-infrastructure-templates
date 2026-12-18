@@ -4,7 +4,10 @@
 #   docker buildx build --platform linux/arm64 -t <ecr-repo-uri>:latest --push .   # CpuArchitecture=ARM64
 #
 # The image architecture must match the stack's CpuArchitecture parameter.
-FROM ubuntu:24.04
+# Add --target playwright for the image with Chromium.
+FROM node:24-bookworm-slim AS node
+
+FROM ubuntu:24.04 AS base
 
 ARG TARGETARCH
 # Leave empty to install the latest runner release at build time.
@@ -47,3 +50,24 @@ COPY --chown=runner:runner entrypoint.sh /home/runner/entrypoint.sh
 RUN chmod +x /home/runner/entrypoint.sh
 
 ENTRYPOINT ["/home/runner/entrypoint.sh"]
+
+# Adds Node.js and Playwright's Chromium, for browser tests. Jobs here cannot use
+# "container:", so this takes the place of mcr.microsoft.com/playwright. Keep
+# PLAYWRIGHT_VERSION equal to the @playwright/test version the tests use.
+FROM base AS playwright
+ARG PLAYWRIGHT_VERSION=1.65.2
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+USER root
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN set -eux; \
+    ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
+    cd /tmp; \
+    npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium; \
+    chown -R runner:runner "$PLAYWRIGHT_BROWSERS_PATH"; \
+    rm -rf /root/.npm /var/lib/apt/lists/*
+USER runner
+
+# The plain runner stays the image built when no --target is given.
+FROM base
