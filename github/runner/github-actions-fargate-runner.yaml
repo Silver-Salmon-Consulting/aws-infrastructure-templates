@@ -1,11 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 
-Description: >-
-  On-demand, ephemeral GitHub Actions self-hosted runners on AWS Fargate. A
-  GitHub workflow_job webhook hits API Gateway, which writes it straight into an
-  SQS queue; a Lambda validates the HMAC signature and enqueues the job, and a
-  second Lambda registers a just-in-time (JIT) runner and starts a Fargate task
-  that runs exactly one job and exits. Nothing runs when idle (see NatMode for the one optional idle cost).
+Description: On-demand, ephemeral GitHub Actions self-hosted runners on AWS Fargate.
 
 # ---------------------------------------------------------------------------
 # Metadata
