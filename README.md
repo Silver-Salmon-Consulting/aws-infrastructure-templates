@@ -1118,6 +1118,8 @@ aws cloudformation deploy \
 #      ContainerImage=ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest
 #    Branches that change the image publish it under the branch name instead
 #    of latest (feature/x -> :feature-x), for trying changes before merging.
+#    For a fixed version, push a git tag such as v1.2.0 from main; it publishes
+#    ...:v1.2.0, built with the actions/runner release current at that moment.
 #    or build your own and push it (outputs: RunnerRepositoryUri):
 cd github/runner/image
 aws ecr get-login-password | docker login --username AWS --password-stdin <repo-uri-host>
