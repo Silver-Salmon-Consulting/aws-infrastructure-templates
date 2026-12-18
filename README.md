@@ -1148,12 +1148,28 @@ docker buildx build --platform linux/amd64 -t <RunnerRepositoryUri>:latest --pus
 | `NatMode` | `SingleNat` | `SingleNat` = private subnets + one NAT (~$32/month idle); `PublicIp` = public subnets, no NAT, no idle cost, still no inbound |
 | `CreateInterfaceEndpoints` | `false` | ECR/Logs interface endpoints (hourly cost) |
 
-Runner flavors: one stack is one kind of runner. To add another (for example
-`silversalmon-gh-generic-with-ai`, with more tools in its image), deploy a second
-stack with its own stack name, `RunnerLabels` and `ContainerImage`, and add a
-second webhook for it. Each webhook receives every job event and its stack
-ignores jobs whose labels it does not own, so workflows pick a flavor purely
-with `runs-on`. Each stack creates its own VPC, so mind the per-region VPC quota.
+### Runner flavors
+
+One stack can offer several runner sizes, picked by `runs-on`. Set the
+`Flavors` parameter to a one-line JSON array:
+
+```json
+[{"label":"silversalmon-gh-small","cpu":1024,"memory":4096},{"label":"silversalmon-gh-medium","cpu":2048,"memory":8192},{"label":"silversalmon-gh-large","cpu":4096,"memory":16384,"storage":60}]
+```
+
+- A job names one flavor label, for example `runs-on: silversalmon-gh-large`.
+  A job naming two flavors is ignored. Flavor runners carry only their own
+  label (plus `self-hosted`, `linux` and the architecture).
+- Jobs that name a `RunnerLabels` label still run, at `TaskCpu` /
+  `TaskMemory`. Keep those labels different from the flavor labels. With
+  flavors set, a job with only `runs-on: self-hosted` is ignored.
+- All flavors use the same `ContainerImage`, and share `MaxRunners` and the
+  account's Fargate vCPU quota.
+- Invalid JSON, or a size Fargate does not allow, stops jobs from starting;
+  check the Lambda logs.
+
+For a different image, deploy a second stack with its own stack name,
+`RunnerLabels`, `ContainerImage` and webhook.
 
 Notes and limits:
 
