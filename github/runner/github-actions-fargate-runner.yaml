@@ -852,7 +852,7 @@ Resources:
           except (ValueError, TypeError):
               REUSABLE = {}
 
-          def gh(method, path, body=None, ok=()):
+          def gh(method, path, body=None, ok=(), fresh=False):
               global PAT
               PAT = PAT or sm.get_secret_value(SecretId=E["PAT_SECRET_ARN"])["SecretString"]
               req = urllib.request.Request(
@@ -865,6 +865,10 @@ Resources:
                       data = r.read()
                       return json.loads(data) if data else None
               except urllib.error.HTTPError as e:
+                  if e.code == 401:
+                      PAT = None  # the token may have been rotated: read it again
+                      if not fresh:
+                          return gh(method, path, body, ok, fresh=True)
                   if e.code in ok:
                       return None
                   raise RuntimeError("GitHub %s %s -> %s %s" % (method, path, e.code, e.read()[:300]))
@@ -1072,7 +1076,7 @@ Resources:
                       return ["self-hosted", "linux", E["ARCH"], f["label"]], size, f
               return None
 
-          def gh(method, path, body=None, ok=()):
+          def gh(method, path, body=None, ok=(), fresh=False):
               global PAT
               PAT = PAT or sm.get_secret_value(SecretId=E["PAT_SECRET_ARN"])["SecretString"]
               req = urllib.request.Request(
@@ -1085,6 +1089,10 @@ Resources:
                       data = r.read()
                       return json.loads(data) if data else None
               except urllib.error.HTTPError as e:
+                  if e.code == 401:
+                      PAT = None  # the token may have been rotated: read it again
+                      if not fresh:
+                          return gh(method, path, body, ok, fresh=True)
                   if e.code in ok:
                       return None
                   raise RuntimeError("GitHub %s %s -> %s %s" % (method, path, e.code, e.read()[:300]))
