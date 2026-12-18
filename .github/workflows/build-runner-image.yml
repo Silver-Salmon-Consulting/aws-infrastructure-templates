@@ -5,7 +5,7 @@ name: Build runner image
 #   pull request       pr<number>
 #   push to main       latest and the runner version
 #   git tag such as v1.2.0, that same tag
-# A second image with Playwright's Chromium, "gha-fargate-runner-chromium", is
+# A second image with Playwright's Chromium, "runner-gha-chromium", is
 # published under the same tags. Other branch pushes build nothing. Pull requests from forks only build.
 # The weekly run on main picks up new actions/runner releases, which GitHub
 # requires runners to keep up with.
@@ -51,7 +51,7 @@ jobs:
           set -euo pipefail
           version="$(gh api repos/actions/runner/releases/latest --jq .tag_name)"
           echo "version=${version#v}" >> "$GITHUB_OUTPUT"
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/gha-fargate-runner"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/runner-gha"
           if [ -n "$PR_NUMBER" ]; then
             tags=("pr$PR_NUMBER")
           elif [ "$GITHUB_REF_TYPE" = tag ]; then
