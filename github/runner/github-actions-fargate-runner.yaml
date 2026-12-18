@@ -22,8 +22,6 @@ Metadata:
         Parameters:
           - ContainerImage
           - CpuArchitecture
-          - TaskCpu
-          - TaskMemory
           - EphemeralStorageGiB
           - UseFargateSpot
           - MaxRunnerSeconds
@@ -126,7 +124,7 @@ Parameters:
       Each flavor needs label, cpu (units), memory (MiB) and image (same CPU
       architecture); storage (GiB) is optional. cpu and memory must be a valid
       Fargate combination. A job whose runs-on names a flavor label gets that
-      flavor. Jobs that name only RunnerLabels use TaskCpu, TaskMemory and
+      flavor. Jobs that name only RunnerLabels get 2 vCPU, 8 GB and
       ContainerImage.
 
   ContainerImage:
@@ -142,17 +140,6 @@ Parameters:
     Default: X86_64
     AllowedValues: [X86_64, ARM64]
     Description: Must match the architecture the container image was built for.
-
-  TaskCpu:
-    Type: String
-    Default: "2048"
-    AllowedValues: ["256", "512", "1024", "2048", "4096", "8192", "16384"]
-    Description: Fargate task CPU units. Must be a valid combination with TaskMemory.
-
-  TaskMemory:
-    Type: String
-    Default: "4096"
-    Description: Fargate task memory in MiB. Must be a valid combination with TaskCpu.
 
   EphemeralStorageGiB:
     Type: Number
@@ -530,8 +517,8 @@ Resources:
       Family: !Sub "${AWS::StackName}-runner"
       RequiresCompatibilities: [FARGATE]
       NetworkMode: awsvpc
-      Cpu: !Ref TaskCpu
-      Memory: !Ref TaskMemory
+      Cpu: "2048"
+      Memory: "8192"
       EphemeralStorage:
         SizeInGiB: !Ref EphemeralStorageGiB
       RuntimePlatform:

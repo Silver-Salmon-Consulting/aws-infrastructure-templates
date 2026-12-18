@@ -1140,7 +1140,7 @@ docker buildx build --platform linux/amd64 -t <RunnerRepositoryUri>:latest --pus
 | `RunnerLabels` | `fargate` | Custom labels; `self-hosted`, `linux`, `x64`/`arm64` always added |
 | `ContainerImage` | blank | Image URI; blank = the stack's ECR repository `:latest` |
 | `CpuArchitecture` | `X86_64` | `X86_64` or `ARM64` (must match the image) |
-| `TaskCpu` / `TaskMemory` / `EphemeralStorageGiB` | `2048` / `4096` / `30` | Task size |
+| `EphemeralStorageGiB` | `30` | Task disk; CPU and memory are 2 vCPU / 8 GB unless a flavor sets them |
 | `UseFargateSpot` | `false` | Spot is cheaper, but interruptions fail the running job |
 | `MaxRunners` | `10` | Concurrent task cap; extra jobs wait in SQS |
 | `MaxRunnerSeconds` | `21600` | Hard per-task time limit (also reaps runners that never get a job) |
@@ -1160,8 +1160,8 @@ One stack can offer several runner sizes, picked by `runs-on`. Set the
 - A job names one flavor label, for example `runs-on: silversalmon-gh-large`.
   A job naming two flavors is ignored. Flavor runners carry only their own
   label (plus `self-hosted`, `linux` and the architecture).
-- Jobs that name a `RunnerLabels` label still run, at `TaskCpu` /
-  `TaskMemory`. Keep those labels different from the flavor labels. With
+- Jobs that name a `RunnerLabels` label still run, at 2 vCPU /
+  8 GB. Keep those labels different from the flavor labels. With
   flavors set, a job with only `runs-on: self-hosted` is ignored.
 - Every flavor needs `label`, `cpu`, `memory` and `image`; `storage` is
   optional. Flavors may share an image. Scale-up registers a copy of the task
