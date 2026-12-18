@@ -44,6 +44,7 @@ SOURCES = {
     # The AWS CLI publishes tags, not GitHub releases.
     "AWS_CLI_VERSION": lambda: [t["name"] for t in get("https://api.github.com/repos/aws/aws-cli/tags?per_page=100")],
     "GH_CLI_VERSION": lambda: releases("cli/cli"),
+    "CLAUDE_CODE_VERSION": lambda: [get("https://registry.npmjs.org/@anthropic-ai/claude-code/latest")["version"]],
 }
 
 
