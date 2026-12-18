@@ -1119,7 +1119,8 @@ aws cloudformation deploy \
 #    A pull request that changes the image publishes it as :pr<number>
 #    instead, for trying changes before merging.
 #    For a fixed version, push a git tag such as v1.2.0 from main; it publishes
-#    ...:v1.2.0, built with the actions/runner release current at that moment.
+#    ...:v1.2.0. What goes into the images is pinned in image/versions.env; the
+#    "Update runner image versions" workflow opens a pull request to raise them.
 #    For browser tests, runner-gha-chromium has the same tags and adds
 #    Node.js and Playwright's Chromium.
 #    or build your own and push it (outputs: RunnerRepositoryUri):
