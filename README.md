@@ -1154,7 +1154,7 @@ One stack can offer several runner sizes, picked by `runs-on`. Set the
 `Flavors` parameter to a one-line JSON array:
 
 ```json
-[{"label":"silversalmon-gh-small","cpu":1024,"memory":4096},{"label":"silversalmon-gh-medium","cpu":2048,"memory":8192},{"label":"silversalmon-gh-large","cpu":4096,"memory":16384,"storage":60}]
+[{"label":"silversalmon-gh-small","cpu":1024,"memory":4096,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest"},{"label":"silversalmon-gh-medium","cpu":2048,"memory":8192,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest"},{"label":"silversalmon-gh-large","cpu":4096,"memory":16384,"image":"ghcr.io/silver-salmon-consulting/gha-fargate-runner:latest","storage":60}]
 ```
 
 - A job names one flavor label, for example `runs-on: silversalmon-gh-large`.
@@ -1163,13 +1163,14 @@ One stack can offer several runner sizes, picked by `runs-on`. Set the
 - Jobs that name a `RunnerLabels` label still run, at `TaskCpu` /
   `TaskMemory`. Keep those labels different from the flavor labels. With
   flavors set, a job with only `runs-on: self-hosted` is ignored.
-- A flavor uses `ContainerImage` unless it sets its own `"image"`, for example
-  `{"label":"silversalmon-gh-large","cpu":4096,"memory":16384,"image":"ghcr.io/my-org/runner:large"}`.
-  Scale-up registers a copy of the task definition for that image the first
-  time it is needed. The image must match `CpuArchitecture` and be public or
-  in this account's ECR. These copies stay after the stack is deleted.
+- Every flavor needs `label`, `cpu`, `memory` and `image`; `storage` is
+  optional. Flavors may share an image. Scale-up registers a copy of the task
+  definition for each flavor the first time it is needed. Images must match
+  `CpuArchitecture` and be public or in this account's ECR. These copies stay
+  after the stack is deleted.
 - Flavors share `MaxRunners` and the account's Fargate vCPU quota.
-- Invalid JSON, or a size Fargate does not allow, stops jobs from starting;
+- Invalid JSON, a missing field or a size Fargate does not allow stops jobs
+  from starting;
   check the Lambda logs. A moving tag such as `:latest` is pulled again for
   every task.
 

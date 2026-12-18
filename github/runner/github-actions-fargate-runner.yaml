@@ -126,13 +126,13 @@ Parameters:
     ConstraintDescription: Must be blank or a JSON array on one line.
     Description: >-
       Optional runner flavors picked by label, as a one-line JSON array, for
-      example [{"label":"my-small","cpu":1024,"memory":4096},
-      {"label":"my-large","cpu":4096,"memory":16384,"storage":60}]. A job whose
-      runs-on names a flavor label gets a task of that size (cpu in units,
-      memory in MiB, optional storage in GiB; they must be a valid Fargate
-      combination). A flavor may also set "image" to run a different container
-      image (same CPU architecture); without it, ContainerImage is used. Jobs
-      that name only RunnerLabels use TaskCpu, TaskMemory and ContainerImage.
+      example [{"label":"my-small","cpu":1024,"memory":4096,"image":"<uri>"},
+      {"label":"my-large","cpu":4096,"memory":16384,"image":"<uri>","storage":60}].
+      Each flavor needs label, cpu (units), memory (MiB) and image (same CPU
+      architecture); storage (GiB) is optional. cpu and memory must be a valid
+      Fargate combination. A job whose runs-on names a flavor label gets that
+      flavor. Jobs that name only RunnerLabels use TaskCpu, TaskMemory and
+      ContainerImage.
 
   ContainerImage:
     Type: String
@@ -636,7 +636,11 @@ Resources:
           OURS = {x.strip().lower() for x in E["RUNNER_LABELS"].split(",")}
           # Labels that mark a job as meant for us; "linux" or "x64" alone do not.
           MARKERS = OURS - {"linux", "x64", "arm64"}
-          FLAVORS = {f["label"].lower() for f in json.loads(E["FLAVORS"] or "[]")}
+          FLAVORS = json.loads(E["FLAVORS"] or "[]")
+          for f in FLAVORS:
+              if not all(f.get(k) for k in ("label", "cpu", "memory", "image")):
+                  raise ValueError("each flavor needs label, cpu, memory and image: %s" % f)
+          FLAVORS = {f["label"].lower() for f in FLAVORS}
           BASE = {"self-hosted", "linux", E["ARCH"]}
           # With flavors, a job must name a custom label: a bare "self-hosted" job
           # could be taken by any flavor and leave that flavor's own job waiting.
@@ -901,15 +905,20 @@ Resources:
           E = os.environ
           ecs, sm, sqs = boto3.client("ecs"), boto3.client("secretsmanager"), boto3.client("sqs")
           PAT = None
-          FLAVORS = {f["label"].lower(): f for f in json.loads(E["FLAVORS"] or "[]")}
+          FLAVORS = json.loads(E["FLAVORS"] or "[]")
+          for f in FLAVORS:
+              if not all(f.get(k) for k in ("label", "cpu", "memory", "image")):
+                  raise ValueError("each flavor needs label, cpu, memory and image: %s" % f)
+          FLAVORS = {f["label"].lower(): f for f in FLAVORS}
 
           TASK_DEFINITIONS = {}
 
           def task_definition(flavor):
-              """The stack's task definition, or a copy of it with the flavor's image."""
-              base_arn, image = E["TASK_DEFINITION"], (flavor or {}).get("image")
-              if not image:
+              """The stack's task definition, or for a flavor a copy with its image."""
+              base_arn = E["TASK_DEFINITION"]
+              if not flavor:
                   return base_arn
+              image = flavor["image"]
               name = "".join(c if c.isalnum() or c in "-_" else "-" for c in flavor["label"].lower())
               if (name, image) in TASK_DEFINITIONS:
                   return TASK_DEFINITIONS[name, image]
