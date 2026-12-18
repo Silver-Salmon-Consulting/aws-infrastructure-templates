@@ -360,11 +360,11 @@ Software versions are set **once, on the environment stack**, as exact pinned
 defaults (current as of December 2026), so every server gets the same release:
 
 - `DefaultNodeVersion` (default `24`) — Node.js major version (22 / 24 / 26)
-- `PowerShell74Version` (`7.4.22`), `PowerShell76Version` (`7.6.10`, LTS)
-- `DotNet8Version` (`8.0.428`), `DotNet10Version` (`10.0.404`)
-- `PlaywrightVersion` (`1.65.1`)
-- `K6V0Version` (`0.59.0`), `K6V1Version` (`1.8.3`), `AwsCliV2Version` (`2.43.0`),
-  `GhCliV2Version` (`2.106.0`), `AzCliV2Version` (`2.94.0`)
+- `PowerShell74Version` (`7.4.22`), `PowerShell76Version` (`7.6.11`, LTS)
+- `DotNet8Version` (`8.0.428`), `DotNet10Version` (`10.0.405`)
+- `PlaywrightVersion` (`1.66.1`)
+- `K6V0Version` (`0.59.0`), `K6V1Version` (`1.8.3`), `AwsCliV2Version` (`2.44.3`),
+  `GhCliV2Version` (`2.108.0`), `AzCliV2Version` (`2.94.1`)
 - `DefaultNpmVersion` (`12.2.3`) — exact npm, installed over Node's bundled one
 
 The stack echoes each one as an output named `<parameter>Output`
@@ -938,15 +938,15 @@ stops, so use the name only while the server is up.
 | `LogRetentionDays` | `7` | Bootstrap log retention |
 | `DefaultNodeVersion` | `24` | Fleet-wide Node.js version |
 | `PowerShell74Version` | `7.4.22` | Exact PowerShell 7.4.x release |
-| `PowerShell76Version` | `7.6.10` | Exact PowerShell 7.6.x release |
+| `PowerShell76Version` | `7.6.11` | Exact PowerShell 7.6.x release |
 | `DotNet8Version` | `8.0.428` | Exact .NET 8 SDK |
-| `DotNet10Version` | `10.0.404` | Exact .NET 10 SDK |
-| `PlaywrightVersion` | `1.65.1` | Playwright version to install Chromium for |
+| `DotNet10Version` | `10.0.405` | Exact .NET 10 SDK |
+| `PlaywrightVersion` | `1.66.1` | Playwright version to install Chromium for |
 | `K6V0Version` | `0.59.0` | Exact k6 0.x release |
 | `K6V1Version` | `1.8.3` | Exact k6 1.x release |
-| `AwsCliV2Version` | `2.43.0` | Exact AWS CLI 2.x release |
-| `GhCliV2Version` | `2.106.0` | Exact GitHub CLI 2.x release |
-| `AzCliV2Version` | `2.94.0` | Exact Azure CLI 2.x release (with the `azure-devops` extension) |
+| `AwsCliV2Version` | `2.44.3` | Exact AWS CLI 2.x release |
+| `GhCliV2Version` | `2.108.0` | Exact GitHub CLI 2.x release |
+| `AzCliV2Version` | `2.94.1` | Exact Azure CLI 2.x release (with the `azure-devops` extension) |
 | `DefaultNpmVersion` | `12.2.3` | Exact npm version |
 | `HostedZoneId` | *(empty)* | Optional Route 53 zone; registers DNS for each server (see [DNS](#dns-for-dev-servers-optional)) |
 | `VpcMode` | `none` | `none` / `public` / `public-private` |
