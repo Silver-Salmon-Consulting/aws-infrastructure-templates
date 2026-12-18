@@ -599,7 +599,6 @@ Resources:
   WebhookFunction:
     Type: AWS::Lambda::Function
     Properties:
-      FunctionName: !Sub "${AWS::StackName}-webhook"
       Description: Reads webhook deliveries from the ingress queue, validates them and enqueues queued jobs.
       Runtime: python3.13
       Architectures: [arm64]
@@ -824,7 +823,6 @@ Resources:
     Type: AWS::Lambda::Function
     Condition: ReuseEnabled
     Properties:
-      FunctionName: !Sub "${AWS::StackName}-reuse"
       Description: Removes idle runners and registers the next runner for a reused task.
       Runtime: python3.13
       Architectures: [arm64]
@@ -977,7 +975,6 @@ Resources:
   ScaleUpFunction:
     Type: AWS::Lambda::Function
     Properties:
-      FunctionName: !Sub "${AWS::StackName}-scale-up"
       Description: Registers a JIT runner and starts a Fargate task for one queued job.
       Runtime: python3.13
       Architectures: [arm64]
