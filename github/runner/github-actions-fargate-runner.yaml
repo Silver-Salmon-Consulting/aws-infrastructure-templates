@@ -313,6 +313,12 @@ Resources:
 
   PatSecret:
     Type: AWS::SecretsManager::Secret
+    Metadata:
+      # With the parameter defaults the secret is the (blank) GitHubPat, which cfn-lint reads
+      # as too short. A stack with neither a token nor an app is refused by Rules.
+      cfn-lint:
+        config:
+          ignore_checks: [W1030]
     Properties:
       Description: GitHub token used by the scale-up and reuse Lambdas, or the private key of the GitHub App they use.
       SecretString: !If [UseApp, !Ref GitHubAppPrivateKey, !Ref GitHubPat]
