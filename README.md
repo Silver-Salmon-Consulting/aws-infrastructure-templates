@@ -1121,7 +1121,8 @@ aws cloudformation deploy \
 #    build-image (without it the workflow builds and tests only the amd64
 #    base image, and publishes nothing). Add the label last, before merging.
 #    For a fixed version, push a git tag such as v1.2.0 from main; it publishes
-#    ...:v1.2.0. What goes into the images is pinned in image/versions.env; the
+#    ...:v1.2.0 (in seconds, by giving the latest images the tag, when the image
+#    sources are unchanged since they were built; otherwise it builds them). What goes into the images is pinned in image/versions.env; the
 #    "Update runner image versions" workflow opens a pull request to raise them.
 #    For browser tests, runner-gha-chromium has the same tags and adds
 #    Node.js and Playwright's Chromium. For jobs that send Claude a prompt,
