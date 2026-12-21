@@ -27,6 +27,9 @@ jobs:
       - name: Lint CloudFormation templates
         run: scripts/lint.sh
 
+      - name: Test the runner Lambdas' GitHub App sign-in
+        run: python github/runner/tests/app_token_test.py
+
       - name: Check the embedded rotate-git-key matches the repo script
         shell: bash
         run: |
