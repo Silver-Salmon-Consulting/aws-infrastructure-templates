@@ -32,7 +32,7 @@ Metadata:
           default: Scaling
         Parameters:
           - MaxRunners
-          - ReuseIdleSeconds
+          - IdleLimit
       - Label:
           default: Network
         Parameters:
@@ -70,8 +70,8 @@ Metadata:
         default: Use Fargate Spot
       MaxRunners:
         default: Maximum concurrent runners
-      ReuseIdleSeconds:
-        default: Keep reusable runners for (seconds, 0 = off)
+      IdleLimit:
+        default: Keep reusable runners waiting for (seconds, 0 = off)
       NatMode:
         default: Outbound internet for runners
       CreateInterfaceEndpoints:
@@ -157,7 +157,8 @@ Parameters:
       architecture); storage (GiB) is optional. cpu and memory must be a valid
       Fargate combination. A job runs only if its runs-on names one flavor label;
       the webhook Lambda logs the jobs it ignores. "reuse": true lets a task run
-      more jobs, when ReuseIdleSeconds is set.
+      more jobs, when IdleLimit is set. "idle-limit": 45 sets how many seconds
+      that flavor's idle runner waits for the next job (1 to 900; default IdleLimit).
 
   ContainerImage:
     Type: String
@@ -203,16 +204,19 @@ Parameters:
       Optional IAM managed policy ARN attached to the task role, i.e. the AWS
       permissions your workflow jobs get (the role has none by default).
 
-  ReuseIdleSeconds:
+  IdleLimit:
     Type: Number
     Default: 0
     MinValue: 0
     MaxValue: 900
     Description: >-
-      0 = every task runs one job. Otherwise a task of a flavor with
-      "reuse": true cleans up after its job and waits this long for another, and
-      any runner that never gets a job is removed. Needs an image from the same
-      release as this template. Only for trusted workflows.
+      Seconds a reused runner waits for another job before it stops. 0 = every
+      task runs one job and reuse is off for all flavors. Otherwise a task of a
+      flavor with "reuse": true cleans up after its job and waits this long for
+      another, and any runner that never gets a job is removed. A flavor can set
+      its own wait with "idle-limit" (1 to 900); this value is the default for the
+      rest. Needs an image from the same release as this template. Only for
+      trusted workflows.
 
   MaxRunners:
     Type: Number
@@ -295,7 +299,7 @@ Conditions:
   UseNat: !Equals [!Ref NatMode, SingleNat]
   UseEndpoints: !Equals [!Ref CreateInterfaceEndpoints, "true"]
   HasRunnerPolicy: !Not [!Equals [!Ref RunnerManagedPolicyArn, ""]]
-  ReuseEnabled: !Not [!Equals [!Ref ReuseIdleSeconds, "0"]]
+  ReuseEnabled: !Not [!Equals [!Ref IdleLimit, "0"]]
   UseApp: !Not [!Equals [!Ref GitHubAppPrivateKey, ""]]
   HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
 
@@ -872,7 +876,7 @@ Resources:
           ThrottlingRateLimit: 100
 
   # =========================================================================
-  # Reuse handler (runner supervisor -> Lambda), only with ReuseIdleSeconds
+  # Reuse handler (runner supervisor -> Lambda), only with IdleLimit
   # =========================================================================
   ReuseLogGroup:
     Type: AWS::Logs::LogGroup
@@ -1150,7 +1154,7 @@ Resources:
           FLAVORS: !Ref Flavors
           ARCH: !If [IsArm, arm64, x64]
           MAX_RUNNERS: !Ref MaxRunners
-          REUSE_IDLE_SECONDS: !Ref ReuseIdleSeconds
+          IDLE_LIMIT: !Ref IdleLimit
           REUSE_FUNCTION: !If [ReuseEnabled, !Ref ReuseFunction, ""]
           QUEUE_URL: !Ref JobQueue
           CLUSTER: !Ref Cluster
@@ -1383,9 +1387,13 @@ Resources:
                       "labels": labels})
                   env = {"RUNNER_JIT_CONFIG": jit["encoded_jit_config"]}
                   if E["REUSE_FUNCTION"]:
+                      # A flavor's own "idle-limit" (1 to 900) beats the stack's IdleLimit.
+                      limit = flavor.get("idle-limit")
+                      if not (isinstance(limit, int) and not isinstance(limit, bool) and 1 <= limit <= 900):
+                          limit = int(E["IDLE_LIMIT"])
                       env.update(RUNNER_ID=jit["runner"]["id"], FLAVOR=flavor["label"],
                                  REUSE="true" if reuse else "false", REUSE_FUNCTION=E["REUSE_FUNCTION"],
-                                 REUSE_IDLE_SECONDS=E["REUSE_IDLE_SECONDS"])
+                                 REUSE_IDLE_SECONDS=limit)
                   try:
                       r = ecs.run_task(
                           cluster=E["CLUSTER"], taskDefinition=definition, count=1,
