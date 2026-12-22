@@ -14,6 +14,9 @@ Metadata:
           - GitHubOrg
           - GitHubRepo
           - GitHubPat
+          - GitHubAppId
+          - GitHubAppInstallationId
+          - GitHubAppPrivateKey
           - RunnerGroupId
           - Flavors
       - Label:
@@ -37,17 +40,26 @@ Metadata:
           - NatMode
           - CreateInterfaceEndpoints
       - Label:
-          default: Logging
+          default: Logging and alarms
         Parameters:
           - LogRetentionDays
           - ContainerInsights
+          - AlarmEmail
     ParameterLabels:
       GitHubOrg:
         default: GitHub organization (or user)
       GitHubRepo:
         default: GitHub repository (blank = organization-level runners)
       GitHubPat:
-        default: GitHub personal access token
+        default: GitHub personal access token (blank when a GitHub App is used)
+      GitHubAppId:
+        default: GitHub App ID (blank = use the token)
+      GitHubAppInstallationId:
+        default: GitHub App installation ID
+      GitHubAppPrivateKey:
+        default: GitHub App private key (PEM, or the file in base64)
+      AlarmEmail:
+        default: Email for the scale-up alarm (blank = no alarm)
       RunnerGroupId:
         default: Runner group ID
       Flavors:
@@ -87,13 +99,43 @@ Parameters:
   GitHubPat:
     Type: String
     NoEcho: true
-    MinLength: 1
+    Default: ""
     Description: >-
-      Token used by the scale-up Lambda to read job status and create JIT
+      Token used by the scale-up and reuse Lambdas to read job status and create JIT
       runners; stored in Secrets Manager and never given to the runner. Fine-grained
       PAT - repository runners need "Administration: write" and "Actions: read";
       organization runners need "Self-hosted runners: write" (org) and "Actions:
       read". Classic PAT - "repo" (repository) or "admin:org" + "repo" (org).
+      A personal token shares its API rate limit (5,000 an hour) with everything
+      else its owner does, and jobs wait for a runner when it runs out: prefer a
+      GitHub App (GitHubAppId and below), which has a limit of its own. Leave blank
+      when the app is used.
+
+  GitHubAppId:
+    Type: String
+    Default: ""
+    AllowedPattern: "^[0-9]*$"
+    Description: >-
+      Numeric ID of a GitHub App to use instead of GitHubPat. The app needs, on
+      the installation: Actions read; for organization runners the organization
+      permission "Self-hosted runners" read and write; for repository runners the
+      repository permission "Administration" read and write. Install it on every
+      repository the runners serve.
+
+  GitHubAppInstallationId:
+    Type: String
+    Default: ""
+    AllowedPattern: "^[0-9]*$"
+    Description: ID of the app's installation on GitHubOrg (the number in the installation's settings URL).
+
+  GitHubAppPrivateKey:
+    Type: String
+    NoEcho: true
+    Default: ""
+    Description: >-
+      The app's private key: the contents of the .pem file GitHub gives out, or
+      that file in base64 (easier to pass as a parameter). Stored in Secrets
+      Manager and never given to the runner.
 
   RunnerGroupId:
     Type: Number
@@ -220,6 +262,29 @@ Parameters:
       Billed as CloudWatch custom metrics and logs; "enhanced" adds
       per-task and per-container detail.
 
+  AlarmEmail:
+    Type: String
+    Default: ""
+    AllowedPattern: '^$|^[^@ ]+@[^@ ]+$'
+    Description: >-
+      Email address to tell when the scale-up Lambda fails (it then cannot start
+      runners, so jobs wait). Blank = no alarm. The address must confirm the
+      subscription from the email AWS sends. About $0.10 a month for the alarm.
+
+# ---------------------------------------------------------------------------
+# Rules
+# ---------------------------------------------------------------------------
+Rules:
+  HasCredential:
+    Assertions:
+      - Assert: !Not [!And [!Equals [!Ref GitHubPat, ""], !Equals [!Ref GitHubAppPrivateKey, ""]]]
+        AssertDescription: Give GitHubPat, or the GitHub App settings (GitHubAppId, GitHubAppInstallationId and GitHubAppPrivateKey).
+  AppSettingsComplete:
+    RuleCondition: !Not [!Equals [!Ref GitHubAppPrivateKey, ""]]
+    Assertions:
+      - Assert: !And [!Not [!Equals [!Ref GitHubAppId, ""]], !Not [!Equals [!Ref GitHubAppInstallationId, ""]]]
+        AssertDescription: A GitHub App private key needs GitHubAppId and GitHubAppInstallationId too.
+
 # ---------------------------------------------------------------------------
 # Conditions
 # ---------------------------------------------------------------------------
@@ -231,6 +296,8 @@ Conditions:
   UseEndpoints: !Equals [!Ref CreateInterfaceEndpoints, "true"]
   HasRunnerPolicy: !Not [!Equals [!Ref RunnerManagedPolicyArn, ""]]
   ReuseEnabled: !Not [!Equals [!Ref ReuseIdleSeconds, "0"]]
+  UseApp: !Not [!Equals [!Ref GitHubAppPrivateKey, ""]]
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
 
 Resources:
   # =========================================================================
@@ -246,9 +313,15 @@ Resources:
 
   PatSecret:
     Type: AWS::SecretsManager::Secret
+    Metadata:
+      # With the parameter defaults the secret is the (blank) GitHubPat, which cfn-lint reads
+      # as too short. A stack with neither a token nor an app is refused by Rules.
+      cfn-lint:
+        config:
+          ignore_checks: [W1030]
     Properties:
-      Description: GitHub token used by the scale-up Lambda.
-      SecretString: !Ref GitHubPat
+      Description: GitHub token used by the scale-up and reuse Lambdas, or the private key of the GitHub App they use.
+      SecretString: !If [UseApp, !Ref GitHubAppPrivateKey, !Ref GitHubPat]
 
   # =========================================================================
   # Network
@@ -849,6 +922,8 @@ Resources:
       Environment:
         Variables:
           PAT_SECRET_ARN: !Ref PatSecret
+          APP_ID: !Ref GitHubAppId
+          INSTALLATION_ID: !Ref GitHubAppInstallationId
           OWNER: !Ref GitHubOrg
           REPO: !Ref GitHubRepo
           RUNNER_GROUP_ID: !Ref RunnerGroupId
@@ -856,10 +931,73 @@ Resources:
           ARCH: !If [IsArm, arm64, x64]
       Code:
         ZipFile: |
-          import json, os, re, urllib.error, urllib.request, boto3
+          import base64, calendar, hashlib, json, os, re, time, urllib.error, urllib.request, boto3
           E = os.environ
           sm = boto3.client("secretsmanager")
-          PAT = None
+          SECRET = TOKEN = None
+          EXPIRES = 0
+          SHA256 = bytes.fromhex("3031300d060960864801650304020105000420")  # DigestInfo prefix for SHA-256
+
+          def b64u(data):
+              return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+          def der(data, i=0):
+              """One DER element: its content, and where the next element starts."""
+              n, i = data[i + 1], i + 2
+              if n & 0x80:
+                  size = n & 0x7F
+                  n, i = int.from_bytes(data[i:i + size], "big"), i + size
+              return data[i:i + n], i + n
+
+          def der_items(data):
+              body, _ = der(data)
+              items, i = [], 0
+              while i < len(body):
+                  item, i = der(body, i)
+                  items.append(item)
+              return items
+
+          def rsa_key(text):
+              """(modulus, private exponent) from a PEM private key, PKCS#1 or PKCS#8, or from that file in base64."""
+              text = text.strip().replace("\\n", "\n")
+              if "BEGIN" not in text:
+                  text = base64.b64decode(text).decode()
+              lines = [l.strip() for l in text.splitlines() if l.strip() and not l.startswith("-----")]
+              items = der_items(base64.b64decode("".join(lines)))
+              if len(items) < 9:  # PKCS#8 wraps the PKCS#1 key: version, algorithm, key
+                  items = der_items(items[2])
+              return int.from_bytes(items[1], "big"), int.from_bytes(items[3], "big")
+
+          def app_jwt(key_text):
+              """The GitHub App's JWT, signed RS256 with its private key. Valid ten minutes."""
+              n, d = rsa_key(key_text)
+              now = int(time.time())
+              claims = {"iat": now - 60, "exp": now + 540, "iss": int(E["APP_ID"])}
+              message = b64u(b'{"alg":"RS256","typ":"JWT"}') + "." + b64u(json.dumps(claims).encode())
+              k = (n.bit_length() + 7) // 8
+              tail = SHA256 + hashlib.sha256(message.encode()).digest()
+              padded = b"\x00\x01" + b"\xff" * (k - len(tail) - 3) + b"\x00" + tail
+              return message + "." + b64u(pow(int.from_bytes(padded, "big"), d, n).to_bytes(k, "big"))
+
+          def bearer():
+              """The token for GitHub: the PAT, or an installation token made from the app's key (good for an hour)."""
+              global SECRET, TOKEN, EXPIRES
+              SECRET = SECRET or sm.get_secret_value(SecretId=E["PAT_SECRET_ARN"])["SecretString"]
+              if not E["APP_ID"]:
+                  return SECRET
+              if not TOKEN or time.time() > EXPIRES - 300:
+                  req = urllib.request.Request(
+                      "https://api.github.com/app/installations/%s/access_tokens" % E["INSTALLATION_ID"], method="POST", data=b"{}",
+                      headers={"Authorization": "Bearer " + app_jwt(SECRET), "User-Agent": "fargate-runner",
+                               "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+                  try:
+                      with urllib.request.urlopen(req, timeout=10) as r:
+                          got = json.loads(r.read())
+                  except urllib.error.HTTPError as e:
+                      raise RuntimeError("GitHub token for app %s -> %s %s" % (E["APP_ID"], e.code, e.read()[:300]))
+                  TOKEN = got["token"]
+                  EXPIRES = calendar.timegm(time.strptime(got["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
+              return TOKEN
           try:
               REUSABLE = {str(f["label"]).lower(): f for f in json.loads(E["FLAVORS"])
                           if isinstance(f, dict) and f.get("label") and f.get("reuse") is True}
@@ -867,12 +1005,11 @@ Resources:
               REUSABLE = {}
 
           def gh(method, path, body=None, ok=(), fresh=False):
-              global PAT
-              PAT = PAT or sm.get_secret_value(SecretId=E["PAT_SECRET_ARN"])["SecretString"]
+              auth = bearer()
               req = urllib.request.Request(
                   "https://api.github.com" + path, method=method,
                   data=json.dumps(body).encode() if body else None,
-                  headers={"Authorization": "Bearer " + PAT, "User-Agent": "fargate-runner",
+                  headers={"Authorization": "Bearer " + auth, "User-Agent": "fargate-runner",
                            "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
               try:
                   with urllib.request.urlopen(req, timeout=10) as r:
@@ -1005,6 +1142,8 @@ Resources:
       Environment:
         Variables:
           PAT_SECRET_ARN: !Ref PatSecret
+          APP_ID: !Ref GitHubAppId
+          INSTALLATION_ID: !Ref GitHubAppInstallationId
           OWNER: !Ref GitHubOrg
           REPO: !Ref GitHubRepo
           RUNNER_GROUP_ID: !Ref RunnerGroupId
@@ -1025,10 +1164,73 @@ Resources:
           ASSIGN_PUBLIC_IP: !If [UseNat, DISABLED, ENABLED]
       Code:
         ZipFile: |
-          import json, os, urllib.error, urllib.request, boto3
+          import base64, calendar, hashlib, json, os, time, urllib.error, urllib.request, boto3
           E = os.environ
           ecs, sm, sqs = boto3.client("ecs"), boto3.client("secretsmanager"), boto3.client("sqs")
-          PAT = None
+          SECRET = TOKEN = None
+          EXPIRES = 0
+          SHA256 = bytes.fromhex("3031300d060960864801650304020105000420")  # DigestInfo prefix for SHA-256
+
+          def b64u(data):
+              return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+          def der(data, i=0):
+              """One DER element: its content, and where the next element starts."""
+              n, i = data[i + 1], i + 2
+              if n & 0x80:
+                  size = n & 0x7F
+                  n, i = int.from_bytes(data[i:i + size], "big"), i + size
+              return data[i:i + n], i + n
+
+          def der_items(data):
+              body, _ = der(data)
+              items, i = [], 0
+              while i < len(body):
+                  item, i = der(body, i)
+                  items.append(item)
+              return items
+
+          def rsa_key(text):
+              """(modulus, private exponent) from a PEM private key, PKCS#1 or PKCS#8, or from that file in base64."""
+              text = text.strip().replace("\\n", "\n")
+              if "BEGIN" not in text:
+                  text = base64.b64decode(text).decode()
+              lines = [l.strip() for l in text.splitlines() if l.strip() and not l.startswith("-----")]
+              items = der_items(base64.b64decode("".join(lines)))
+              if len(items) < 9:  # PKCS#8 wraps the PKCS#1 key: version, algorithm, key
+                  items = der_items(items[2])
+              return int.from_bytes(items[1], "big"), int.from_bytes(items[3], "big")
+
+          def app_jwt(key_text):
+              """The GitHub App's JWT, signed RS256 with its private key. Valid ten minutes."""
+              n, d = rsa_key(key_text)
+              now = int(time.time())
+              claims = {"iat": now - 60, "exp": now + 540, "iss": int(E["APP_ID"])}
+              message = b64u(b'{"alg":"RS256","typ":"JWT"}') + "." + b64u(json.dumps(claims).encode())
+              k = (n.bit_length() + 7) // 8
+              tail = SHA256 + hashlib.sha256(message.encode()).digest()
+              padded = b"\x00\x01" + b"\xff" * (k - len(tail) - 3) + b"\x00" + tail
+              return message + "." + b64u(pow(int.from_bytes(padded, "big"), d, n).to_bytes(k, "big"))
+
+          def bearer():
+              """The token for GitHub: the PAT, or an installation token made from the app's key (good for an hour)."""
+              global SECRET, TOKEN, EXPIRES
+              SECRET = SECRET or sm.get_secret_value(SecretId=E["PAT_SECRET_ARN"])["SecretString"]
+              if not E["APP_ID"]:
+                  return SECRET
+              if not TOKEN or time.time() > EXPIRES - 300:
+                  req = urllib.request.Request(
+                      "https://api.github.com/app/installations/%s/access_tokens" % E["INSTALLATION_ID"], method="POST", data=b"{}",
+                      headers={"Authorization": "Bearer " + app_jwt(SECRET), "User-Agent": "fargate-runner",
+                               "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+                  try:
+                      with urllib.request.urlopen(req, timeout=10) as r:
+                          got = json.loads(r.read())
+                  except urllib.error.HTTPError as e:
+                      raise RuntimeError("GitHub token for app %s -> %s %s" % (E["APP_ID"], e.code, e.read()[:300]))
+                  TOKEN = got["token"]
+                  EXPIRES = calendar.timegm(time.strptime(got["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
+              return TOKEN
 
           def load_flavors():
               """Flavors by label. Bad entries are logged and left out."""
@@ -1091,12 +1293,11 @@ Resources:
               return None
 
           def gh(method, path, body=None, ok=(), fresh=False):
-              global PAT
-              PAT = PAT or sm.get_secret_value(SecretId=E["PAT_SECRET_ARN"])["SecretString"]
+              auth = bearer()
               req = urllib.request.Request(
                   "https://api.github.com" + path, method=method,
                   data=json.dumps(body).encode() if body else None,
-                  headers={"Authorization": "Bearer " + PAT, "User-Agent": "fargate-runner",
+                  headers={"Authorization": "Bearer " + auth, "User-Agent": "fargate-runner",
                            "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
               try:
                   with urllib.request.urlopen(req, timeout=15) as r:
@@ -1220,6 +1421,37 @@ Resources:
 # ---------------------------------------------------------------------------
 # Outputs
 # ---------------------------------------------------------------------------
+  # =========================================================================
+  # Alarm: the scale-up Lambda is what starts runners, so when it fails, jobs wait
+  # =========================================================================
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Condition: HasAlarmEmail
+    Properties:
+      DisplayName: Fargate runner alarms
+      Subscription:
+        - { Protocol: email, Endpoint: !Ref AlarmEmail }
+
+  ScaleUpErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasAlarmEmail
+    Properties:
+      AlarmDescription: >-
+        The scale-up Lambda failed, so queued jobs may be waiting for a runner. A
+        common cause is the GitHub API rate limit of the token it uses: read its log group.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Ref ScaleUpFunction }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
 Outputs:
   WebhookUrl:
     Description: Payload URL for the GitHub webhook (content type application/json, event "Workflow jobs").

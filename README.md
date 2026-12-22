@@ -1142,7 +1142,9 @@ docker buildx build --platform linux/amd64 -t <RunnerRepositoryUri>:latest --pus
 |---|---|---|
 | `GitHubOrg` | *(required)* | Organization or user |
 | `GitHubRepo` | blank | Repository name; blank = organization-level runners |
-| `GitHubPat` | *(required)* | Token for the scale-up Lambda (fine-grained: repo "Administration: write" + "Actions: read", or org "Self-hosted runners: write") |
+| `GitHubPat` | blank | Token for the scale-up and reuse Lambdas (fine-grained: repo "Administration: write" + "Actions: read", or org "Self-hosted runners: write"). Give this or a GitHub App; see [GitHub App credentials](#github-app-credentials) |
+| `GitHubAppId`, `GitHubAppInstallationId`, `GitHubAppPrivateKey` | blank | A GitHub App to use instead of the token; all three are needed together |
+| `AlarmEmail` | blank | Email address told when the scale-up Lambda fails; blank = no alarm |
 | `RunnerGroupId` | `1` | Runner group (org runners) |
 | `Flavors` | required | JSON array of runners; see [Runner flavors](#runner-flavors) |
 | `ContainerImage` | blank | Image URI; blank = the stack's ECR repository `:latest` |
@@ -1155,6 +1157,36 @@ docker buildx build --platform linux/amd64 -t <RunnerRepositoryUri>:latest --pus
 | `NatMode` | `SingleNat` | `SingleNat` = private subnets + one NAT (~$32/month idle); `PublicIp` = public subnets, no NAT, no idle cost, still no inbound |
 | `CreateInterfaceEndpoints` | `false` | ECR/Logs interface endpoints (hourly cost) |
 | `ContainerInsights` | `enabled` | ECS Container Insights on the cluster: `disabled`, `enabled` or `enhanced` (billed as CloudWatch metrics/logs) |
+
+### GitHub App credentials
+
+The Lambdas call the GitHub API to read queued jobs and register runners. With a
+personal token those calls count against its owner's limit of 5,000 requests an hour,
+shared with everything else that person does. When it runs out, the scale-up Lambda
+gets 403 "API rate limit exceeded", no runner starts, and queued jobs sit until the
+hour resets, with no error on the job. A GitHub App has a limit of its own.
+
+1. Create a GitHub App (organization Settings, Developer settings). Permissions:
+   Repository "Actions" read; for organization runners the organization permission
+   "Self-hosted runners" read and write; for repository runners the repository
+   permission "Administration" read and write. No webhook is needed.
+2. Install it on the organization, for every repository the runners serve. The
+   installation ID is the number in the URL of its settings page.
+3. Generate a private key (a .pem file).
+4. Pass `GitHubAppId`, `GitHubAppInstallationId` and `GitHubAppPrivateKey` (the file's
+   contents, or the file in base64: `base64 -w0 key.pem`) and leave `GitHubPat` blank.
+
+The Lambdas sign a short-lived token request with the key and keep the installation
+token for most of its hour. The key is held in the same Secrets Manager secret the token
+used to be in. Switching an existing stack is a parameter update; the old token can then
+be revoked.
+
+### Alarm
+
+With `AlarmEmail` set, the stack creates an SNS topic and a CloudWatch alarm on the
+scale-up Lambda's `Errors`: one error in five minutes sends an email, and another when
+it clears. Confirm the subscription in the email AWS sends first. About $0.10 a month for
+the alarm (a few alarms are free); the first thing to read is the Lambda's log group.
 
 ### Runner flavors
 
