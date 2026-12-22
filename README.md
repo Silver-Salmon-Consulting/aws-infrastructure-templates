@@ -1218,7 +1218,14 @@ runner the stack can start, picked by `runs-on`:
 ### Reusing runners
 
 By default every job gets a new task. To skip the start-up time, set
-`ReuseIdleSeconds` (try `30` to `60`) and add `"reuse": true` to a flavor.
+`IdleLimit` (try `30` to `60`) and add `"reuse": true` to a flavor. A flavor can wait for
+longer or shorter than the stack's `IdleLimit` with its own `"idle-limit"`, in seconds (1 to 900):
+`{"label":"maa-large","reuse":true,"idle-limit":45}`. The wait for the first job of a new
+task is separate and unchanged.
+
+The stack parameter was called `ReuseIdleSeconds` before. When updating an existing stack
+set to this template, drop `ReuseIdleSeconds` and set `IdleLimit` to the same value in the
+same update, or CloudFormation rejects the unknown parameter.
 
 - After a job the task stops all other processes, resets the home and temporary
   directories and registers a fresh one-job runner. `~/.npm` and the tool cache
