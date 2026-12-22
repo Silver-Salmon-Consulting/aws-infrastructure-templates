@@ -30,6 +30,9 @@ jobs:
       - name: Test the runner Lambdas' GitHub App sign-in
         run: python github/runner/tests/app_token_test.py
 
+      - name: Test how the runner Lambdas match jobs to flavors
+        run: python github/runner/tests/flavor_match_test.py
+
       - name: Check the embedded rotate-git-key matches the repo script
         shell: bash
         run: |

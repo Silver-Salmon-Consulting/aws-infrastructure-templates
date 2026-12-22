@@ -18,11 +18,13 @@ Metadata:
           - GitHubAppInstallationId
           - GitHubAppPrivateKey
           - RunnerGroupId
-          - Flavors
       - Label:
-          default: Runner container
+          default: Default flavor (more flavors come from runner-flavor.yaml stacks)
         Parameters:
-          - ContainerImage
+          - DefaultLabel
+          - DefaultImage
+          - DefaultCpu
+          - DefaultMemory
           - CpuArchitecture
           - EphemeralStorageGiB
           - UseFargateSpot
@@ -62,10 +64,10 @@ Metadata:
         default: Email for the scale-up alarm (blank = no alarm)
       RunnerGroupId:
         default: Runner group ID
-      Flavors:
-        default: Runner flavors (JSON)
-      ContainerImage:
-        default: Runner container image (blank = use the stack's ECR repository)
+      DefaultLabel:
+        default: Label (runs-on) of the default flavor
+      DefaultImage:
+        default: Base runner image (blank = use the stack's ECR repository)
       UseFargateSpot:
         default: Use Fargate Spot
       MaxRunners:
@@ -145,64 +147,79 @@ Parameters:
       Runner group the runners join. 1 is the "Default" group; for repository
       runners always leave this at 1.
 
-  Flavors:
+  DefaultLabel:
     Type: String
-    AllowedPattern: "^\\[.*\\]$"
-    ConstraintDescription: Must be a JSON array on one line.
+    Default: gha-default
+    AllowedPattern: "^[a-z0-9][a-z0-9_-]{0,62}$"
+    ConstraintDescription: Lower case letters, digits, "-" and "_"; at most 63 characters.
     Description: >-
-      Every runner this stack can start, as a one-line JSON array, for example
-      [{"label":"my-small","cpu":1024,"memory":4096,"image":"<uri>"},
-      {"label":"my-large","cpu":4096,"memory":16384,"image":"<uri>","storage":60}].
-      Each flavor needs label, cpu (units), memory (MiB) and image (same CPU
-      architecture); storage (GiB) is optional. cpu and memory must be a valid
-      Fargate combination. A job runs only if its runs-on names one flavor label;
-      the webhook Lambda logs the jobs it ignores. "reuse": true lets a task run
-      more jobs, when IdleLimit is set. "idle-limit": 45 sets how many seconds
-      that flavor's idle runner waits for the next job (1 to 900; default IdleLimit).
+      The runs-on label of the default flavor this stack installs. It is the
+      same kind of flavor a runner-flavor.yaml stack makes (size and image set
+      by the parameters below), so a project can use it as it is. Only a job that
+      names this label, or the label of another flavor, gets a runner.
 
-  ContainerImage:
+  DefaultImage:
     Type: String
     Default: ""
     Description: >-
-      Full image URI for the runner container (see image/Dockerfile). Leave
-      blank to use <stack ECR repository>:latest, which you must push before the
-      first job runs (the repository URI is in the stack outputs).
+      Full image URI of the base runner image (see image/Dockerfile), the
+      default for the default flavor and for flavor stacks that leave their image
+      blank. Leave blank to use <stack ECR repository>:latest, which you must push
+      before the first job runs (the repository URI is in the stack outputs).
+
+  DefaultCpu:
+    Type: String
+    Default: "2048"
+    AllowedValues: ["256", "512", "1024", "2048", "4096", "8192", "16384"]
+    Description: Fargate CPU units of the default flavor.
+
+  DefaultMemory:
+    Type: Number
+    Default: 8192
+    MinValue: 512
+    MaxValue: 122880
+    Description: Memory in MiB of the default flavor. Fargate allows only some combinations with DefaultCpu.
 
   CpuArchitecture:
     Type: String
     Default: X86_64
     AllowedValues: [X86_64, ARM64]
-    Description: Must match the architecture the container image was built for.
+    Description: >-
+      CPU architecture of the default flavor; it must match its image. Flavor
+      stacks choose their own.
 
   EphemeralStorageGiB:
     Type: Number
     Default: 30
     MinValue: 21
     MaxValue: 200
-    Description: Task ephemeral storage in GiB (work directory, checkouts, caches).
+    Description: Task ephemeral storage in GiB (work directory, checkouts, caches) of the default flavor.
 
   UseFargateSpot:
     Type: String
     Default: "false"
     AllowedValues: ["true", "false"]
     Description: >-
-      Run on Fargate Spot for up to ~70% savings. Spot tasks can be interrupted
-      with a 2 minute warning, which fails the running job (re-run it).
+      Run the default flavor on Fargate Spot for up to ~70% savings. Spot tasks
+      can be interrupted with a 2 minute warning, which fails the running job
+      (re-run it).
 
   MaxRunnerSeconds:
     Type: Number
     Default: 21600
     MinValue: 300
     Description: >-
-      Hard time limit per runner task. Also reaps runners that never receive a
-      job. Set higher than your longest job.
+      Hard time limit per task of the default flavor. Also reaps runners that
+      never receive a job. Set higher than your longest job.
 
   RunnerManagedPolicyArn:
     Type: String
     Default: ""
     Description: >-
-      Optional IAM managed policy ARN attached to the task role, i.e. the AWS
-      permissions your workflow jobs get (the role has none by default).
+      Optional IAM managed policy ARN attached to the shared task role, i.e. the
+      AWS permissions your workflow jobs get (the role has none by default). The
+      default flavor and every flavor stack that does not name a role of its own
+      use this role.
 
   IdleLimit:
     Type: Number
@@ -212,11 +229,10 @@ Parameters:
     Description: >-
       Seconds a reused runner waits for another job before it stops. 0 = every
       task runs one job and reuse is off for all flavors. Otherwise a task of a
-      flavor with "reuse": true cleans up after its job and waits this long for
-      another, and any runner that never gets a job is removed. A flavor can set
-      its own wait with "idle-limit" (1 to 900); this value is the default for the
-      rest. Needs an image from the same release as this template. Only for
-      trusted workflows.
+      flavor with reuse on cleans up after its job and waits this long for
+      another, and any runner that never gets a job is removed. A flavor stack
+      can set its own wait; this value is the default for the rest. Needs an
+      image from the same release as this template. Only for trusted workflows.
 
   MaxRunners:
     Type: Number
@@ -293,7 +309,7 @@ Rules:
 # Conditions
 # ---------------------------------------------------------------------------
 Conditions:
-  UseDefaultImage: !Equals [!Ref ContainerImage, ""]
+  UseDefaultImage: !Equals [!Ref DefaultImage, ""]
   IsArm: !Equals [!Ref CpuArchitecture, ARM64]
   UseSpot: !Equals [!Ref UseFargateSpot, "true"]
   UseNat: !Equals [!Ref NatMode, SingleNat]
@@ -615,14 +631,16 @@ Resources:
                   Resource: !GetAtt ReuseFunction.Arn
         - !Ref AWS::NoValue
 
+  # The default flavor: the task definition a runner-flavor.yaml stack would make,
+  # from the base image. Other flavors come from those stacks.
   TaskDefinition:
     Type: AWS::ECS::TaskDefinition
     Properties:
-      Family: !Sub "${AWS::StackName}-runner"
+      Family: !Sub "${AWS::StackName}-flavor-${DefaultLabel}"
       RequiresCompatibilities: [FARGATE]
       NetworkMode: awsvpc
-      Cpu: "2048"
-      Memory: "8192"
+      Cpu: !Ref DefaultCpu
+      Memory: !Ref DefaultMemory
       EphemeralStorage:
         SizeInGiB: !Ref EphemeralStorageGiB
       RuntimePlatform:
@@ -632,7 +650,7 @@ Resources:
       TaskRoleArn: !GetAtt TaskRole.Arn
       ContainerDefinitions:
         - Name: runner
-          Image: !If [UseDefaultImage, !Sub "${RunnerRepository.RepositoryUri}:latest", !Ref ContainerImage]
+          Image: !If [UseDefaultImage, !Sub "${RunnerRepository.RepositoryUri}:latest", !Ref DefaultImage]
           Essential: true
           StopTimeout: 120
           Environment:
@@ -643,7 +661,60 @@ Resources:
             Options:
               awslogs-group: !Ref RunnerLogGroup
               awslogs-region: !Ref AWS::Region
-              awslogs-stream-prefix: runner
+              awslogs-stream-prefix: !Ref DefaultLabel
+
+  # =========================================================================
+  # What flavor stacks read (SSM Parameter Store, under FlavorSsmPrefix)
+  #   <prefix>/infra/*          where a flavor's task definition runs
+  #   <prefix>/flavor/<label>   one JSON value per flavor, read by the Lambdas
+  # =========================================================================
+  InfraExecutionRoleParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/gha-runner/${AWS::StackName}/infra/execution-role-arn"
+      Type: String
+      Value: !GetAtt TaskExecutionRole.Arn
+
+  InfraTaskRoleParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/gha-runner/${AWS::StackName}/infra/task-role-arn"
+      Type: String
+      Value: !GetAtt TaskRole.Arn
+
+  InfraLogGroupParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/gha-runner/${AWS::StackName}/infra/log-group"
+      Type: String
+      Value: !Ref RunnerLogGroup
+
+  InfraDefaultImageParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/gha-runner/${AWS::StackName}/infra/default-image"
+      Type: String
+      Value: !If [UseDefaultImage, !Sub "${RunnerRepository.RepositoryUri}:latest", !Ref DefaultImage]
+
+  # Flavor stacks name their task definition families with this, and scale-up may
+  # only run task definitions that start with it.
+  InfraFamilyPrefixParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/gha-runner/${AWS::StackName}/infra/family-prefix"
+      Type: String
+      Value: !Sub "${AWS::StackName}-flavor-"
+
+  DefaultFlavorParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: !Sub "/gha-runner/${AWS::StackName}/flavor/${DefaultLabel}"
+      Type: String
+      Description: The default flavor of the runner stack.
+      Value: !Sub
+        - '{"label":"${DefaultLabel}","taskDefinition":"${TaskDefinition}","arch":"${Arch}","spot":${UseFargateSpot},"reuse":false}'
+        # The label GitHub gives the architecture.
+        - Arch: !If [IsArm, arm64, x64]
 
   # =========================================================================
   # Webhook (API Gateway -> SQS ingress queue -> Lambda -> SQS job queue)
@@ -686,6 +757,9 @@ Resources:
                   - sqs:DeleteMessage
                   - sqs:GetQueueAttributes
                 Resource: !GetAtt IngressQueue.Arn
+              - Effect: Allow
+                Action: ssm:GetParametersByPath
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/gha-runner/${AWS::StackName}/flavor*"
 
   WebhookFunction:
     Type: AWS::Lambda::Function
@@ -705,35 +779,34 @@ Resources:
           QUEUE_URL: !Ref JobQueue
           OWNER: !Ref GitHubOrg
           REPO: !Ref GitHubRepo
-          FLAVORS: !Ref Flavors
-          ARCH: !If [IsArm, arm64, x64]
+          FLAVOR_PREFIX: !Sub "/gha-runner/${AWS::StackName}"
       Code:
         ZipFile: |
-          import hashlib, hmac, json, os, boto3
+          import hashlib, hmac, json, os, time, boto3
           E = os.environ
-          sm, sqs = boto3.client("secretsmanager"), boto3.client("sqs")
+          sm, sqs, ssm = boto3.client("secretsmanager"), boto3.client("sqs"), boto3.client("ssm")
           KEY = None
-          def load_flavors():
-              """Flavors by label. Bad entries are logged and left out."""
-              try:
-                  items = json.loads(E["FLAVORS"])
-                  assert isinstance(items, list)
-              except (ValueError, AssertionError):
-                  print("Flavors is not a JSON array, so no job can run")
-                  return {}
+          CACHE = [0, {}]
+          def flavors():
+              """Flavors by label, read from SSM and kept for a minute. Bad entries are logged and left out."""
+              if time.time() - CACHE[0] < 60:
+                  return CACHE[1]
               good = {}
-              for f in items:
-                  if isinstance(f, dict) and all(f.get(k) for k in ("label", "cpu", "memory", "image")):
-                      good[str(f["label"]).lower()] = f
-                  else:
-                      print("ignoring flavor, it needs label, cpu, memory and image:", f)
+              for page in ssm.get_paginator("get_parameters_by_path").paginate(Path=E["FLAVOR_PREFIX"] + "/flavor"):
+                  for p in page["Parameters"]:
+                      try:
+                          f = json.loads(p["Value"])
+                          assert f["label"] and f["taskDefinition"] and f["arch"] in ("arm64", "x64")
+                          good[str(f["label"]).lower()] = f
+                      except (ValueError, KeyError, TypeError, AssertionError):
+                          print("ignoring flavor parameter", p["Name"])
+              CACHE[:] = [time.time(), good]
               return good
 
-          FLAVORS = load_flavors()
-          BASE = {"self-hosted", "linux", E["ARCH"]}
+          BASE = {"self-hosted", "linux", "arm64", "x64"}
 
           def ours(labels):
-              named = labels & set(FLAVORS)
+              named = labels & set(flavors())
               return len(named) == 1 and labels <= BASE | named
 
           def out(msg):
@@ -909,6 +982,9 @@ Resources:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: !Ref PatSecret
+              - Effect: Allow
+                Action: ssm:GetParametersByPath
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/gha-runner/${AWS::StackName}/flavor*"
 
   ReuseFunction:
     Type: AWS::Lambda::Function
@@ -931,13 +1007,12 @@ Resources:
           OWNER: !Ref GitHubOrg
           REPO: !Ref GitHubRepo
           RUNNER_GROUP_ID: !Ref RunnerGroupId
-          FLAVORS: !Ref Flavors
-          ARCH: !If [IsArm, arm64, x64]
+          FLAVOR_PREFIX: !Sub "/gha-runner/${AWS::StackName}"
       Code:
         ZipFile: |
           import base64, calendar, hashlib, json, os, re, time, urllib.error, urllib.request, boto3
           E = os.environ
-          sm = boto3.client("secretsmanager")
+          sm, ssm = boto3.client("secretsmanager"), boto3.client("ssm")
           SECRET = TOKEN = None
           EXPIRES = 0
           SHA256 = bytes.fromhex("3031300d060960864801650304020105000420")  # DigestInfo prefix for SHA-256
@@ -1002,11 +1077,23 @@ Resources:
                   TOKEN = got["token"]
                   EXPIRES = calendar.timegm(time.strptime(got["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
               return TOKEN
-          try:
-              REUSABLE = {str(f["label"]).lower(): f for f in json.loads(E["FLAVORS"])
-                          if isinstance(f, dict) and f.get("label") and f.get("reuse") is True}
-          except (ValueError, TypeError):
-              REUSABLE = {}
+          CACHE = [0, {}]
+
+          def reusable():
+              """Flavors with reuse on, by label, read from SSM and kept for a minute."""
+              if time.time() - CACHE[0] < 60:
+                  return CACHE[1]
+              good = {}
+              for page in ssm.get_paginator("get_parameters_by_path").paginate(Path=E["FLAVOR_PREFIX"] + "/flavor"):
+                  for p in page["Parameters"]:
+                      try:
+                          f = json.loads(p["Value"])
+                          if f["reuse"] is True and f["arch"] in ("arm64", "x64"):
+                              good[str(f["label"]).lower()] = f
+                      except (ValueError, KeyError, TypeError):
+                          print("ignoring flavor parameter", p["Name"])
+              CACHE[:] = [time.time(), good]
+              return good
 
           def gh(method, path, body=None, ok=(), fresh=False):
               auth = bearer()
@@ -1047,7 +1134,7 @@ Resources:
                           return {"retired": False}
                       print("removed idle runner", found["name"])
                   return {"retired": True}
-              flavor = REUSABLE.get(str(event.get("flavor")).lower())
+              flavor = reusable().get(str(event.get("flavor")).lower())
               task, n = str(event.get("task")), int(event.get("n", 0))
               if event["action"] != "next" or not flavor or not 1 < n <= 20 or not re.fullmatch("[A-Za-z0-9-]{1,40}", task):
                   print("refused", event)
@@ -1057,7 +1144,7 @@ Resources:
               name = "fargate-reuse-%s-%d" % (task, n)
               jit = gh("POST", base + "/actions/runners/generate-jitconfig", {
                   "name": name, "runner_group_id": int(E["RUNNER_GROUP_ID"]),
-                  "labels": ["self-hosted", "linux", E["ARCH"], flavor["label"]]})
+                  "labels": ["self-hosted", "linux", flavor["arch"], flavor["label"]]})
               print("registered", name, "for", flavor["label"])
               return {"jit": jit["encoded_jit_config"], "runner_id": jit["runner"]["id"]}
 
@@ -1102,20 +1189,14 @@ Resources:
                 Resource: !GetAtt JobQueue.Arn
               - Effect: Allow
                 Action: ecs:RunTask
-                Resource:
-                  - !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-runner:*"
-                  # Task definitions scale-up registers for flavors with their own image.
-                  - !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-runner-flavor-*:*"
+                # The default flavor's and every flavor stack's task definitions.
+                Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-flavor-*:*"
                 Condition:
                   ArnEquals:
                     ecs:cluster: !GetAtt Cluster.Arn
-              # Neither action supports resource-level permissions; the roles a
-              # registered task may use are limited by iam:PassRole below.
               - Effect: Allow
-                Action:
-                  - ecs:DescribeTaskDefinition
-                  - ecs:RegisterTaskDefinition
-                Resource: "*"
+                Action: ssm:GetParametersByPath
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/gha-runner/${AWS::StackName}/flavor*"
               - Effect: Allow
                 Action: ecs:ListTasks
                 Resource: "*"
@@ -1127,6 +1208,8 @@ Resources:
                 Resource:
                   - !GetAtt TaskExecutionRole.Arn
                   - !GetAtt TaskRole.Arn
+                  # Task roles of flavor stacks that bring their own (path /gha-runner/<this stack>/).
+                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/gha-runner/${AWS::StackName}/*"
                 Condition:
                   StringEquals:
                     iam:PassedToService: ecs-tasks.amazonaws.com
@@ -1151,15 +1234,12 @@ Resources:
           OWNER: !Ref GitHubOrg
           REPO: !Ref GitHubRepo
           RUNNER_GROUP_ID: !Ref RunnerGroupId
-          FLAVORS: !Ref Flavors
-          ARCH: !If [IsArm, arm64, x64]
+          FLAVOR_PREFIX: !Sub "/gha-runner/${AWS::StackName}"
           MAX_RUNNERS: !Ref MaxRunners
           IDLE_LIMIT: !Ref IdleLimit
           REUSE_FUNCTION: !If [ReuseEnabled, !Ref ReuseFunction, ""]
           QUEUE_URL: !Ref JobQueue
           CLUSTER: !Ref Cluster
-          TASK_DEFINITION: !Ref TaskDefinition
-          CAPACITY_PROVIDER: !If [UseSpot, FARGATE_SPOT, FARGATE]
           SUBNETS: !If
             - UseNat
             - !Join [",", [!Ref PrivateSubnetA, !Ref PrivateSubnetB]]
@@ -1170,7 +1250,7 @@ Resources:
         ZipFile: |
           import base64, calendar, hashlib, json, os, time, urllib.error, urllib.request, boto3
           E = os.environ
-          ecs, sm, sqs = boto3.client("ecs"), boto3.client("secretsmanager"), boto3.client("sqs")
+          ecs, sm, sqs, ssm = boto3.client("ecs"), boto3.client("secretsmanager"), boto3.client("sqs"), boto3.client("ssm")
           SECRET = TOKEN = None
           EXPIRES = 0
           SHA256 = bytes.fromhex("3031300d060960864801650304020105000420")  # DigestInfo prefix for SHA-256
@@ -1236,64 +1316,31 @@ Resources:
                   EXPIRES = calendar.timegm(time.strptime(got["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
               return TOKEN
 
-          def load_flavors():
-              """Flavors by label. Bad entries are logged and left out."""
-              try:
-                  items = json.loads(E["FLAVORS"])
-                  assert isinstance(items, list)
-              except (ValueError, AssertionError):
-                  print("Flavors is not a JSON array, so no job can run")
-                  return {}
+          CACHE = [0, {}]
+
+          def flavors():
+              """Flavors by label, read from SSM and kept for a minute. Bad entries are logged and left out."""
+              if time.time() - CACHE[0] < 60:
+                  return CACHE[1]
               good = {}
-              for f in items:
-                  if isinstance(f, dict) and all(f.get(k) for k in ("label", "cpu", "memory", "image")):
-                      good[str(f["label"]).lower()] = f
-                  else:
-                      print("ignoring flavor, it needs label, cpu, memory and image:", f)
+              for page in ssm.get_paginator("get_parameters_by_path").paginate(Path=E["FLAVOR_PREFIX"] + "/flavor"):
+                  for p in page["Parameters"]:
+                      try:
+                          f = json.loads(p["Value"])
+                          assert f["label"] and f["taskDefinition"] and f["arch"] in ("arm64", "x64")
+                          good[str(f["label"]).lower()] = f
+                      except (ValueError, KeyError, TypeError, AssertionError):
+                          print("ignoring flavor parameter", p["Name"])
+              CACHE[:] = [time.time(), good]
               return good
 
-          FLAVORS = load_flavors()
-
-          TASK_DEFINITIONS = {}
-
-          def task_definition(flavor):
-              """A copy of the stack's task definition with the flavor's image."""
-              base_arn = E["TASK_DEFINITION"]
-              image = flavor["image"]
-              name = "".join(c if c.isalnum() or c in "-_" else "-" for c in flavor["label"].lower())
-              if (name, image) in TASK_DEFINITIONS:
-                  return TASK_DEFINITIONS[name, image]
-              base = ecs.describe_task_definition(taskDefinition=base_arn)["taskDefinition"]
-              family = "%s-flavor-%s" % (base["family"], name)
-              try:
-                  old = ecs.describe_task_definition(taskDefinition=family)["taskDefinition"]
-              except ecs.exceptions.ClientException:
-                  old = None  # not registered yet
-              container = dict(base["containerDefinitions"][0], image=image,
-                               dockerLabels={"base-task-definition": base_arn})
-              have = old and old["containerDefinitions"][0]
-              if have and have["image"] == image and have.get("dockerLabels") == container["dockerLabels"]:
-                  arn = old["taskDefinitionArn"]
-              else:
-                  # New flavor, new image, or the stack changed its task definition.
-                  keep = ("taskRoleArn", "executionRoleArn", "networkMode", "requiresCompatibilities",
-                          "cpu", "memory", "ephemeralStorage", "runtimePlatform")
-                  arn = ecs.register_task_definition(
-                      family=family, containerDefinitions=[container],
-                      **{k: base[k] for k in keep if k in base})["taskDefinition"]["taskDefinitionArn"]
-              TASK_DEFINITIONS[name, image] = arn
-              return arn
-
           def plan(job_labels):
-              """Runner labels, RunTask size overrides and flavor, or None."""
+              """Runner labels and flavor, or None."""
               wanted = {x.lower() for x in job_labels}
-              for name, f in FLAVORS.items():
+              for name, f in flavors().items():
                   if name in wanted:
-                      size = {"cpu": str(f["cpu"]), "memory": str(f["memory"])}
-                      if f.get("storage"):
-                          size["ephemeralStorage"] = {"sizeInGiB": int(f["storage"])}
                       # Only its own label, so it cannot take another flavor's job.
-                      return ["self-hosted", "linux", E["ARCH"], f["label"]], size, f
+                      return ["self-hosted", "linux", f["arch"], f["label"]], f
               return None
 
           def gh(method, path, body=None, ok=(), fresh=False):
@@ -1362,7 +1409,7 @@ Resources:
                   if not planned:
                       print("skip job", m["job_id"], "- no flavor matches", job["labels"])
                       continue
-                  labels, size, flavor = planned
+                  labels, flavor = planned
                   base = "/repos/%s/%s" % (E["OWNER"], E["REPO"]) if E["REPO"] else "/orgs/" + E["OWNER"]
                   reuse = bool(E["REUSE_FUNCTION"]) and flavor.get("reuse") is True
                   # Give an idle reused runner one chance to take the job. It is only
@@ -1379,8 +1426,6 @@ Resources:
                   if running >= int(E["MAX_RUNNERS"]):
                       retry_soon(rec)
                       raise RuntimeError("at MAX_RUNNERS (%d), retry later" % running)
-                  # Before the runner is registered, so a failure leaves nothing behind.
-                  definition = task_definition(flavor)
                   jit = gh("POST", base + "/actions/runners/generate-jitconfig", {
                       "name": "fargate-%s-%s" % (m["job_id"], context.aws_request_id[:8]),
                       "runner_group_id": int(E["RUNNER_GROUP_ID"]),
@@ -1396,14 +1441,15 @@ Resources:
                                  REUSE_IDLE_SECONDS=limit)
                   try:
                       r = ecs.run_task(
-                          cluster=E["CLUSTER"], taskDefinition=definition, count=1,
+                          cluster=E["CLUSTER"], taskDefinition=flavor["taskDefinition"], count=1,
                           startedBy="job-%s" % m["job_id"],
-                          capacityProviderStrategy=[{"capacityProvider": E["CAPACITY_PROVIDER"], "weight": 1}],
+                          capacityProviderStrategy=[{
+                              "capacityProvider": "FARGATE_SPOT" if flavor.get("spot") is True else "FARGATE", "weight": 1}],
                           networkConfiguration={"awsvpcConfiguration": {
                               "subnets": E["SUBNETS"].split(","), "securityGroups": [E["SECURITY_GROUP"]],
                               "assignPublicIp": E["ASSIGN_PUBLIC_IP"]}},
-                          overrides=dict(size, containerOverrides=[{"name": "runner", "environment": [
-                              {"name": k, "value": str(v)} for k, v in env.items()]}]))
+                          overrides={"containerOverrides": [{"name": "runner", "environment": [
+                              {"name": k, "value": str(v)} for k, v in env.items()]}]})
                   except Exception:
                       gh("DELETE", base + "/actions/runners/%s" % jit["runner"]["id"], ok=(404,))
                       raise
@@ -1461,6 +1507,12 @@ Resources:
       OKActions: [!Ref AlarmTopic]
 
 Outputs:
+  FlavorSsmPrefix:
+    Description: >-
+      Give this to runner-flavor.yaml stacks as SsmPrefix. The Lambdas read every
+      flavor under <prefix>/flavor/.
+    Value: !Sub "/gha-runner/${AWS::StackName}"
+
   WebhookUrl:
     Description: Payload URL for the GitHub webhook (content type application/json, event "Workflow jobs").
     Value: !Sub "https://${WebhookRestApi}.execute-api.${AWS::Region}.amazonaws.com/${WebhookApiStage}/webhook"

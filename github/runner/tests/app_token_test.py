@@ -87,7 +87,7 @@ class Reply:
         return json.dumps({"token": "ghs_installation", "expires_at": "2099-01-01T00:00:00Z"}).encode()
 
 
-APP = {"APP_ID": "123456", "INSTALLATION_ID": "42", "PAT_SECRET_ARN": "arn:secret", "FLAVORS": "[]"}
+APP = {"APP_ID": "123456", "INSTALLATION_ID": "42", "PAT_SECRET_ARN": "arn:secret", "FLAVOR_PREFIX": "/gha-runner/test"}
 
 for function in ("ScaleUpFunction", "ReuseFunction"):
     # The signature, for both key formats and the ways a key can be given.
@@ -122,7 +122,7 @@ for function in ("ScaleUpFunction", "ReuseFunction"):
     print("ok   %s asks for an installation token once, and again near its end" % function)
 
     # Without an app, the secret is the token, as before.
-    names = load(function, {"APP_ID": "", "PAT_SECRET_ARN": "arn:secret", "FLAVORS": "[]"}, "ghp_token")
+    names = load(function, {"APP_ID": "", "PAT_SECRET_ARN": "arn:secret", "FLAVOR_PREFIX": "/gha-runner/test"}, "ghp_token")
     assert names["bearer"]() == "ghp_token"
     print("ok   %s uses a personal token when no app is given" % function)
 
