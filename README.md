@@ -1117,7 +1117,9 @@ aws cloudformation deploy \
 #    "Build runner image" workflow (no Docker or ECR needed):
 #      ContainerImage=ghcr.io/silver-salmon-consulting/runner-gha:latest
 #    A pull request that changes the image publishes it as :pr<number>
-#    instead, for trying changes before merging.
+#    instead, for trying changes before merging, once it has the label
+#    build-image (without it the workflow builds and tests only the amd64
+#    base image, and publishes nothing). Add the label last, before merging.
 #    For a fixed version, push a git tag such as v1.2.0 from main; it publishes
 #    ...:v1.2.0. What goes into the images is pinned in image/versions.env; the
 #    "Update runner image versions" workflow opens a pull request to raise them.
