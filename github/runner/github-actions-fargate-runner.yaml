@@ -40,6 +40,7 @@ Metadata:
           default: Logging
         Parameters:
           - LogRetentionDays
+          - ContainerInsights
     ParameterLabels:
       GitHubOrg:
         default: GitHub organization (or user)
@@ -209,6 +210,15 @@ Parameters:
     Default: 30
     AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 180, 365]
     Description: CloudWatch Logs retention for the Lambdas and runner tasks.
+
+  ContainerInsights:
+    Type: String
+    Default: "enabled"
+    AllowedValues: ["disabled", "enabled", "enhanced"]
+    Description: >-
+      ECS Container Insights on the runner cluster (CPU, memory, task counts).
+      Billed as CloudWatch custom metrics and logs; "enhanced" adds
+      per-task and per-container detail.
 
 # ---------------------------------------------------------------------------
 # Conditions
@@ -472,6 +482,10 @@ Resources:
 
   Cluster:
     Type: AWS::ECS::Cluster
+    Properties:
+      ClusterSettings:
+        - Name: containerInsights
+          Value: !Ref ContainerInsights
 
   ClusterCapacityProviders:
     Type: AWS::ECS::ClusterCapacityProviderAssociations

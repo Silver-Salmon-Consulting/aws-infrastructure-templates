@@ -1154,6 +1154,7 @@ docker buildx build --platform linux/amd64 -t <RunnerRepositoryUri>:latest --pus
 | `RunnerManagedPolicyArn` | blank | Managed policy giving jobs AWS permissions |
 | `NatMode` | `SingleNat` | `SingleNat` = private subnets + one NAT (~$32/month idle); `PublicIp` = public subnets, no NAT, no idle cost, still no inbound |
 | `CreateInterfaceEndpoints` | `false` | ECR/Logs interface endpoints (hourly cost) |
+| `ContainerInsights` | `enabled` | ECS Container Insights on the cluster: `disabled`, `enabled` or `enhanced` (billed as CloudWatch metrics/logs) |
 
 ### Runner flavors
 
