@@ -1111,11 +1111,18 @@ aws cloudformation deploy \
   --template-file github/runner/github-actions-fargate-runner.yaml \
   --stack-name gha-fargate-runner --capabilities CAPABILITY_IAM \
   --parameter-overrides GitHubOrg=my-org GitHubRepo=my-repo \
-      GitHubPat=<token> 'Flavors=[{"label":"silversalmon-gh-generic","cpu":2048,"memory":8192,"image":"ghcr.io/silver-salmon-consulting/runner-gha:latest"}]'
+      GitHubPat=<token> DefaultLabel=silversalmon-gh-generic \
+      DefaultImage=ghcr.io/silver-salmon-consulting/runner-gha:latest
+
+# 1b. More flavors, one stack each (see "Runner flavors" below)
+aws cloudformation deploy \
+  --template-file github/runner/runner-flavor.yaml \
+  --stack-name gha-fargate-runner-small \
+  --parameter-overrides SsmPrefix=<FlavorSsmPrefix output> Label=my-small Cpu=1024 Memory=4096
 
 # 2. Runner image: either deploy with the published one, built by the
 #    "Build runner image" workflow (no Docker or ECR needed):
-#      ContainerImage=ghcr.io/silver-salmon-consulting/runner-gha:latest
+#      DefaultImage=ghcr.io/silver-salmon-consulting/runner-gha:latest
 #    A pull request that changes the image publishes it as :pr<number>
 #    instead, for trying changes before merging, once it has the label
 #    build-image (without it the workflow builds and tests only the amd64
@@ -1149,11 +1156,12 @@ docker buildx build --platform linux/amd64 -t <RunnerRepositoryUri>:latest --pus
 | `GitHubAppId`, `GitHubAppInstallationId`, `GitHubAppPrivateKey` | blank | A GitHub App to use instead of the token; all three are needed together |
 | `AlarmEmail` | blank | Email address told when the scale-up Lambda fails; blank = no alarm |
 | `RunnerGroupId` | `1` | Runner group (org runners) |
-| `Flavors` | required | JSON array of runners; see [Runner flavors](#runner-flavors) |
-| `ContainerImage` | blank | Image URI; blank = the stack's ECR repository `:latest` |
-| `CpuArchitecture` | `X86_64` | `X86_64` or `ARM64` (must match the image) |
-| `EphemeralStorageGiB` | `30` | Task disk, unless a flavor sets `storage` |
-| `UseFargateSpot` | `false` | Spot is cheaper, but interruptions fail the running job |
+| `DefaultLabel` | `gha-default` | The `runs-on` label of the default flavor this stack installs; see [Runner flavors](#runner-flavors) |
+| `DefaultImage` | blank | The base runner image, also the default of flavor stacks; blank = the stack's ECR repository `:latest` |
+| `DefaultCpu`, `DefaultMemory` | `2048`, `8192` | Size of the default flavor (Fargate allows only some combinations) |
+| `CpuArchitecture` | `X86_64` | `X86_64` or `ARM64` for the default flavor (must match the image) |
+| `EphemeralStorageGiB` | `30` | Task disk of the default flavor |
+| `UseFargateSpot` | `false` | Default flavor on Spot: cheaper, but interruptions fail the running job |
 | `MaxRunners` | `10` | Concurrent task cap; extra jobs wait in SQS |
 | `MaxRunnerSeconds` | `21600` | Hard per-task time limit (also reaps runners that never get a job) |
 | `RunnerManagedPolicyArn` | blank | Managed policy giving jobs AWS permissions |
@@ -1193,35 +1201,64 @@ the alarm (a few alarms are free); the first thing to read is the Lambda's log g
 
 ### Runner flavors
 
-The `Flavors` parameter is required. It is a one-line JSON array of every
-runner the stack can start, picked by `runs-on`:
+A flavor is a runner size and image that a job picks by label: `runs-on: my-small`.
+The runner stack installs one, the **default flavor** (`DefaultLabel`, `DefaultCpu`,
+`DefaultMemory`, from the base image). Every other flavor is its own stack from
+`github/runner/runner-flavor.yaml`, so a project adds, changes or removes flavors
+without touching the runner stack, and the runner stack has no list of them:
 
-```json
-[{"label":"silversalmon-gh-small","cpu":1024,"memory":4096,"image":"ghcr.io/silver-salmon-consulting/runner-gha:latest"},{"label":"silversalmon-gh-medium","cpu":2048,"memory":8192,"image":"ghcr.io/silver-salmon-consulting/runner-gha:latest"},{"label":"silversalmon-gh-large","cpu":4096,"memory":16384,"image":"ghcr.io/silver-salmon-consulting/runner-gha:latest","storage":60}]
+```
+runner stack  --writes-->  SSM  /gha-runner/<stack>/infra/*    roles, log group, base image
+                                /gha-runner/<stack>/flavor/<label>  (the default flavor)
+flavor stack  --reads infra/*, writes-->  /gha-runner/<stack>/flavor/<label>
+Lambdas       --read every  /gha-runner/<stack>/flavor/*  (kept for a minute)
 ```
 
-- A job names one flavor label, for example `runs-on: silversalmon-gh-large`.
-  A job naming two flavors is ignored. Flavor runners carry only their own
-  label (plus `self-hosted`, `linux` and the architecture).
-- There is no default runner. A job that does not name exactly one flavor, such
-  as a bare `runs-on: self-hosted`, is ignored and stays queued on GitHub.
-- Every flavor needs `label`, `cpu`, `memory` and `image`; `storage` is
-  optional. Flavors may share an image. Scale-up registers a copy of the task
-  definition for each flavor the first time it is needed. Images must match
-  `CpuArchitecture` and be public or in this account's ECR. These copies stay
-  after the stack is deleted.
+```bash
+for f in "small 1024 4096" "medium 2048 8192" "large 4096 16384"; do
+  set -- $f
+  aws cloudformation deploy --template-file github/runner/runner-flavor.yaml \
+    --stack-name gha-fargate-runner-$1 \
+    --parameter-overrides SsmPrefix=/gha-runner/gha-fargate-runner Label=maa-$1 Cpu=$2 Memory=$3
+done
+```
+
+The flavor stack takes only the runner stack's `FlavorSsmPrefix` output as `SsmPrefix`.
+Its other parameters: `Label`, `Image` (blank = the runner stack's base image),
+`CpuArchitecture`, `Cpu`, `Memory`, `EphemeralStorageGiB`, `UseFargateSpot`,
+`MaxRunnerSeconds`, `Reuse`, `IdleLimit` and an optional `TaskRoleArn`. It also works as a
+StackSet template, one stack instance per flavor.
+
+- A job names one flavor label, for example `runs-on: maa-large`. A job naming two
+  flavors is ignored. Flavor runners carry only their own label (plus
+  `self-hosted`, `linux` and the architecture).
+- A job that names no flavor, such as a bare `runs-on: self-hosted`, is ignored and
+  stays queued on GitHub: the default flavor runs only jobs that name its label.
+- Images must match the flavor's `CpuArchitecture` and be public or in this
+  account's ECR. Flavors may share an image.
+- Changing a flavor stack makes a new task definition revision and rewrites its SSM
+  parameter; the Lambdas see it within a minute. Deleting the stack removes the
+  flavor. The runner stack keeps working with the flavors that are left, and
+  nothing stops you deleting the runner stack while flavor stacks still use its roles.
+- A flavor stack's `TaskRoleArn` must be a role under the path
+  `/gha-runner/<runner stack name>/`, the only roles the scale-up Lambda may pass.
 - Flavors share `MaxRunners` and the account's Fargate vCPU quota.
-- The Lambda logs say why a job was not picked up: no matching flavor, a flavor
-  missing a field, invalid JSON, or a size Fargate does not allow. A moving tag such as `:latest` is pulled again for
-  every task.
+- The Lambda logs say why a job was not picked up: no matching flavor, or a flavor
+  parameter that is not valid (it is skipped). A moving tag such as `:latest` is pulled
+  again for every task.
+
+Updating a stack that still has the `Flavors` parameter: install the flavor stacks
+for each flavor in it as soon as the runner stack update finishes. Between the two,
+jobs that name those labels match nothing, and their webhooks are not retried:
+re-run those jobs. The parameter `ContainerImage` is now `DefaultImage`.
 
 ### Reusing runners
 
 By default every job gets a new task. To skip the start-up time, set
-`IdleLimit` (try `30` to `60`) and add `"reuse": true` to a flavor. A flavor can wait for
-longer or shorter than the stack's `IdleLimit` with its own `"idle-limit"`, in seconds (1 to 900):
-`{"label":"maa-large","reuse":true,"idle-limit":45}`. The wait for the first job of a new
-task is separate and unchanged.
+`IdleLimit` (try `30` to `60`) and set `Reuse` to `true` on a flavor stack. A flavor can wait for
+longer or shorter than the stack's `IdleLimit` with its own `IdleLimit` parameter, in seconds (1 to 900).
+The wait for the first job of a new task is separate and unchanged.
+The default flavor does not reuse tasks.
 
 The stack parameter was called `ReuseIdleSeconds` before. When updating an existing stack
 set to this template, drop `ReuseIdleSeconds` and set `IdleLimit` to the same value in the
