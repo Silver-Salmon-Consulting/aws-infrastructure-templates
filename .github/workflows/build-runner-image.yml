@@ -4,13 +4,17 @@ name: Build runner image
 # to GHCR:
 #   pull request       pr<number>, only with the label "build-image" (see below)
 #   push to main       latest and the runner version
-#   git tag such as v1.2.0, that same tag
+#   git tag such as v1.2.0, that same tag: the images main last built, given the tag
+#                      without a build (see "retag" below)
 # Two more images are published under the same tags: "runner-gha-chromium" with
 # Playwright's Chromium, and "runner-gha-claude" with the Claude Code CLI. Other branch pushes build nothing. Pull requests from forks only build.
 # A pull request that changes the image builds and tests the base image for amd64 only,
 # and publishes nothing, until it has the label "build-image". Add the label as the last
 # step before merging: it builds and publishes all three images for both architectures
 # (about 12 minutes), which main would do anyway.
+# Every image carries the commit it was built from (org.opencontainers.image.revision). A tag
+# adds its name to the three latest images when the image sources are the same at the tag as
+# at that commit, which takes seconds; otherwise it builds, as before.
 # Versions come from github/runner/image/versions.env. The weekly run on main
 # rebuilds with them to pick up operating system patches.
 on:
@@ -40,7 +44,63 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A tag names the images main already built, when the image sources have not changed since.
+  # Anything unexpected (no label, different commits, a failure) leaves "done" unset, and the
+  # build below runs as before.
+  retag:
+    if: ${{ github.ref_type == 'tag' }}
+    runs-on: ubuntu-latest
+    outputs:
+      done: ${{ steps.retag.outputs.done }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Give the latest images the tag
+        id: retag
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          names="runner-gha runner-gha-chromium runner-gha-claude"
+          revision=""
+          for name in $names; do
+            found="$(docker buildx imagetools inspect "ghcr.io/$owner/$name:latest" --format '{{json .Image}}' \
+              | jq -r '[.. | objects | .Labels? // empty | ."org.opencontainers.image.revision"? // empty][0] // empty')"
+            if [ -z "$found" ]; then
+              echo "::notice::$name:latest has no revision label, so the images are built"; exit 0
+            fi
+            if [ -n "$revision" ] && [ "$found" != "$revision" ]; then
+              echo "::notice::The latest images come from different commits, so the images are built"; exit 0
+            fi
+            revision="$found"
+          done
+          if ! git cat-file -e "$revision^{commit}" 2>/dev/null; then
+            echo "::notice::Commit $revision is not in this repository, so the images are built"; exit 0
+          fi
+          if ! git diff --quiet "$revision" "$GITHUB_SHA" -- github/runner/image; then
+            echo "::notice::The image sources changed since $revision, so the images are built"; exit 0
+          fi
+          for name in $names; do
+            image="ghcr.io/$owner/$name"
+            digest="$(docker buildx imagetools inspect "$image:latest" --format '{{.Manifest.Digest}}')"
+            docker buildx imagetools create -t "$image:$GITHUB_REF_NAME" "$image@$digest"
+          done
+          echo "::notice::Gave the latest images (commit $revision) the tag $GITHUB_REF_NAME"
+          echo "done=true" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: retag
+    # A tag that was only retagged needs no build; everything else builds, also when retag failed.
+    if: ${{ !cancelled() && needs.retag.outputs.done != 'true' }}
     runs-on: ubuntu-latest
     env:
       # Forks get a read-only token, so their pull requests only build, as does
@@ -122,7 +182,9 @@ jobs:
           build-args: ${{ steps.meta.outputs.build_args }}
           push: ${{ env.PUBLISH }}
           tags: ${{ steps.meta.outputs.tags }}
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
 
       - uses: docker/build-push-action@v6
         if: env.FULL == 'true'
@@ -133,7 +195,9 @@ jobs:
           build-args: ${{ steps.meta.outputs.build_args }}
           push: ${{ env.PUBLISH }}
           tags: ${{ steps.meta.outputs.chromium_tags }}
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
 
       - uses: docker/build-push-action@v6
         if: env.FULL == 'true'
@@ -144,4 +208,6 @@ jobs:
           build-args: ${{ steps.meta.outputs.build_args }}
           push: ${{ env.PUBLISH }}
           tags: ${{ steps.meta.outputs.claude_tags }}
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
