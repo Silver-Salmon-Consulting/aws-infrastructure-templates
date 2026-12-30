@@ -938,7 +938,7 @@ stops, so use the name only while the server is up.
 | Parameter | Default | Purpose |
 |---|---|---|
 | `StackNamePrefix` | `CloudDev` | Scopes which stacks the shared role may signal |
-| `LogRetentionDays` | `7` | Bootstrap log retention |
+| `LogRetentionDays` | `7` | Retention of the bootstrap and Lambda logs |
 | `DefaultNodeVersion` | `24` | Fleet-wide Node.js version |
 | `PowerShell74Version` | `7.4.22` | Exact PowerShell 7.4.x release |
 | `PowerShell76Version` | `7.6.11` | Exact PowerShell 7.6.x release |
@@ -958,6 +958,10 @@ stops, so use the name only while the server is up.
 | `AllowedCidr` | *(required)* | SSH source CIDR for the dev-server security group |
 | `EnableWorkspaceSnapshots` | `false` | Daily snapshots of every server's workspace disk |
 | `WorkspaceSnapshotRetain` | `7` | Daily workspace snapshots kept per disk |
+
+The server stacks (including Ollama) have their own `LogRetentionDays`
+(default `7`) for their Lambda functions' logs, in
+`/clouddev/<server-stack>/`.
 
 ## Validation
 
@@ -1055,6 +1059,7 @@ up to `BrowserCacheSeconds`.
 | `ErrorDocument` | `404.html` | Object key shown for missing pages |
 | `EdgeCacheSeconds` | `86400` | CloudFront cache time for objects without `Cache-Control` |
 | `BrowserCacheSeconds` | `300` | Browser `max-age` for objects without `Cache-Control` |
+| `LogRetentionDays` | `30` | Retention of the invalidation function's logs (`/static-site/<stack>/invalidation`) |
 | `BucketNamePrefix` | `static-site-bucket` | Bucket is named `<prefix>-<domain with dots as dashes>-<account ID>` (max 63 characters, so the domain can be about 30 characters). Must match the permission set's `BucketNamePrefix` |
 
 ### Permission set for site editors

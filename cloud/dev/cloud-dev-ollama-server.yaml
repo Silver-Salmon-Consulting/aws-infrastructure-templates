@@ -34,6 +34,10 @@ Metadata:
           - EnableIdleShutdown
           - IdleCpuThresholdPercent
           - IdleStopPeriods
+      - Label:
+          default: Logging
+        Parameters:
+          - LogRetentionDays
     ParameterLabels:
       EnvironmentStackName:
         default: CloudDev environment stack name
@@ -45,6 +49,8 @@ Metadata:
         default: Enable idle auto-stop
       IdleCpuThresholdPercent:
         default: Idle CPU threshold (%)
+      LogRetentionDays:
+        default: Log retention (days)
       IdleStopPeriods:
         default: Idle 5-min periods before stop
 
@@ -149,6 +155,14 @@ Parameters:
     Default: 6
     MinValue: 1
     MaxValue: 288
+
+  LogRetentionDays:
+    Type: Number
+    Description: >-
+      How many days to retain the logs of this stack's Lambda functions in
+      CloudWatch Logs before they expire.
+    Default: 7
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653]
 
 # ---------------------------------------------------------------------------
 # Conditions
@@ -472,6 +486,13 @@ Resources:
                 Action: ec2:StopInstances
                 Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${OllamaServerInstance}"
 
+  IdleStopLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: IdleShutdownEnabled
+    Properties:
+      LogGroupName: !Sub "/clouddev/${AWS::StackName}/idle-stop"
+      RetentionInDays: !Ref LogRetentionDays
+
   IdleStopFunction:
     Type: AWS::Lambda::Function
     Condition: IdleShutdownEnabled
@@ -481,6 +502,8 @@ Resources:
       Handler: index.handler
       Timeout: 30
       Role: !GetAtt IdleStopRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref IdleStopLogGroup
       Environment:
         Variables:
           INSTANCE_ID: !Ref OllamaServerInstance

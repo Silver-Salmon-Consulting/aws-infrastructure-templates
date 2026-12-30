@@ -48,7 +48,7 @@ Metadata:
       StackNamePrefix:
         default: Stack name prefix
       LogRetentionDays:
-        default: Bootstrap log retention (days)
+        default: Log retention (days)
       HostedZoneId:
         default: Route 53 hosted zone ID (optional)
       DefaultNodeVersion:
@@ -105,8 +105,9 @@ Parameters:
   LogRetentionDays:
     Type: Number
     Description: >-
-      How many days to retain the shared bootstrap (cloud-init) logs in
-      CloudWatch Logs before they expire.
+      How many days to retain this stack's CloudWatch logs (the shared
+      bootstrap (cloud-init) logs and its Lambda functions' logs) before they
+      expire.
     Default: 7
     AllowedValues:
       - 1
@@ -685,6 +686,12 @@ Resources:
                 Action: ec2:DescribeSubnets
                 Resource: "*"
 
+  SubnetLookupLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/clouddev/${AWS::StackName}/subnet-lookup"
+      RetentionInDays: !Ref LogRetentionDays
+
   SubnetLookupFunction:
     Type: AWS::Lambda::Function
     Properties:
@@ -693,6 +700,8 @@ Resources:
       Handler: index.handler
       Timeout: 30
       Role: !GetAtt SubnetLookupRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref SubnetLookupLogGroup
       Code:
         ZipFile: |
           import logging
