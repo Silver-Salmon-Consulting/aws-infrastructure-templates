@@ -45,6 +45,13 @@ Parameters:
     Type: String
     Default: ''
     Description: Optional address for DMARC aggregate reports (rua). Blank = no reports.
+  LogRetentionDays:
+    Type: Number
+    Description: >-
+      How many days to retain the Lambda functions' CloudWatch logs (the
+      stored emails are governed by RetentionDays).
+    Default: 30
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653]
 
 Conditions:
   HasHostedZone: !Not [!Equals [!Ref HostedZoneId, '']]
@@ -227,6 +234,12 @@ Resources:
                 Action: s3:PutObject
                 Resource: !Sub '${InboundBucket.Arn}/${KeyPrefix}*'
 
+  SorterLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/ses/${AWS::StackName}/sorter"
+      RetentionInDays: !Ref LogRetentionDays
+
   SorterFunction:
     Type: AWS::Lambda::Function
     Properties:
@@ -234,6 +247,8 @@ Resources:
       Handler: index.handler
       Timeout: 60
       Role: !GetAtt SorterRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref SorterLogGroup
       Environment:
         Variables:
           BUCKET: !Ref InboundBucket
@@ -290,6 +305,13 @@ Resources:
                 Action: ses:SetActiveReceiptRuleSet
                 Resource: '*'
 
+  ActivatorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: DoActivate
+    Properties:
+      LogGroupName: !Sub "/ses/${AWS::StackName}/activator"
+      RetentionInDays: !Ref LogRetentionDays
+
   ActivatorFunction:
     Type: AWS::Lambda::Function
     Condition: DoActivate
@@ -298,6 +320,8 @@ Resources:
       Handler: index.handler
       Timeout: 60
       Role: !GetAtt ActivatorRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref ActivatorLogGroup
       Code:
         ZipFile: |
           # Responds to CloudFormation directly; the cfnresponse helper isn't

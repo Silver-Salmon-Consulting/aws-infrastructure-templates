@@ -41,6 +41,10 @@ Metadata:
           - EnableIdleShutdown
           - IdleStopPeriods
       - Label:
+          default: Logging
+        Parameters:
+          - LogRetentionDays
+      - Label:
           default: Software (installed via shared SSM documents)
         Parameters:
           - PowerShellVersion
@@ -87,6 +91,8 @@ Metadata:
         default: Restore workspace from snapshot (optional)
       EnableIdleShutdown:
         default: Enable idle auto-stop
+      LogRetentionDays:
+        default: Log retention (days)
       IdleStopPeriods:
         default: 5-min periods with no SSH connection before stop
       PowerShellVersion:
@@ -412,6 +418,14 @@ Parameters:
     Default: ""
     AllowedPattern: ^([A-Za-z0-9._+-]+@[A-Za-z0-9.-]+)?$
     ConstraintDescription: Must be empty or an email address, e.g. dev@example.com.
+
+  LogRetentionDays:
+    Type: Number
+    Description: >-
+      How many days to retain the logs of this stack's Lambda functions in
+      CloudWatch Logs before they expire.
+    Default: 7
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653]
 
 # ---------------------------------------------------------------------------
 # Conditions
@@ -788,6 +802,13 @@ Resources:
                   - ec2:DescribeVolumesModifications
                 Resource: "*"
 
+  RootVolumeThroughputLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: CreateServer
+    Properties:
+      LogGroupName: !Sub "/clouddev/${AWS::StackName}/root-volume-throughput"
+      RetentionInDays: !Ref LogRetentionDays
+
   RootVolumeThroughputFunction:
     Type: AWS::Lambda::Function
     Condition: CreateServer
@@ -797,6 +818,8 @@ Resources:
       Handler: index.handler
       Timeout: 60
       Role: !GetAtt RootVolumeThroughputRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref RootVolumeThroughputLogGroup
       Code:
         ZipFile: |
           import logging
@@ -913,6 +936,13 @@ Resources:
                 Action: ec2:StopInstances
                 Resource: !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${DevServerInstance}"
 
+  IdleStopLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: IdleShutdownEnabled
+    Properties:
+      LogGroupName: !Sub "/clouddev/${AWS::StackName}/idle-stop"
+      RetentionInDays: !Ref LogRetentionDays
+
   IdleStopFunction:
     Type: AWS::Lambda::Function
     Condition: IdleShutdownEnabled
@@ -922,6 +952,8 @@ Resources:
       Handler: index.handler
       Timeout: 30
       Role: !GetAtt IdleStopRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref IdleStopLogGroup
       Environment:
         Variables:
           INSTANCE_ID: !Ref DevServerInstance

@@ -57,6 +57,12 @@ Parameters:
       max-age sent to browsers on objects that have no Cache-Control header.
       Browsers can't be invalidated, so this is how long visitors may see
       stale content after an upload.
+  LogRetentionDays:
+    Type: Number
+    Description: >-
+      How many days to retain the invalidation function's CloudWatch logs.
+    Default: 30
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653]
 
 Conditions:
   HasDomain: !Not [!Equals [!Ref HostedZoneId, '']]
@@ -266,6 +272,12 @@ Resources:
                 Action: cloudfront:CreateInvalidation
                 Resource: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
 
+  InvalidationLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/static-site/${AWS::StackName}/invalidation"
+      RetentionInDays: !Ref LogRetentionDays
+
   InvalidationFunction:
     Type: AWS::Lambda::Function
     Properties:
@@ -278,6 +290,8 @@ Resources:
       Handler: index.handler
       Timeout: 30
       Role: !GetAtt InvalidationFunctionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref InvalidationLogGroup
       Environment:
         Variables:
           DISTRIBUTION_ID: !Ref Distribution
